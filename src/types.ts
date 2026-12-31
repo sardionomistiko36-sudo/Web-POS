@@ -28,6 +28,7 @@ export type NavKey =
 export interface UserProfile {
   id?: string;
   uid: string;
+  username?: string;
   email: string;
   displayName: string;
   photoUrl?: string;
@@ -35,6 +36,22 @@ export interface UserProfile {
   position?: string;
   role: UserRole;
   active: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface UserCredential {
+  id?: string;
+  userId: string;
+  username: string;
+  passwordHash: string;
+  displayName: string;
+  email?: string;
+  phone?: string;
+  position?: string;
+  role: UserRole;
+  active: boolean;
+  updatedBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

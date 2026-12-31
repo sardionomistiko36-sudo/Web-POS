@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Camera,
   FileBarChart2,
   Layers,
   LayoutDashboard,
+  Link2,
+  Loader2,
   LogOut,
   Menu,
   MessageCircle,
@@ -22,10 +24,11 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { auth, BOOTSTRAPPED_SUPER_ADMIN_EMAIL, db } from './lib/firebase.ts';
+import { auth, BOOTSTRAPPED_SUPER_ADMIN_EMAIL, db, googleProvider } from './lib/firebase.ts';
 import {
+  createRecord,
   listCollection,
   listMyLeaveRequests,
   loadCompanySettings,
@@ -52,6 +55,7 @@ import type {
   ServiceOrder,
   StockMovement,
   Supplier,
+  UserCredential,
   UserProfile,
   WaLog,
 } from './types.ts';
@@ -113,6 +117,13 @@ const INITIAL_SETTINGS: CompanySetting = {
 function WorkspaceApp() {
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authToken, setAuthToken] = useState('');
+  const [passwordSessionUser, setPasswordSessionUser] = useState<UserProfile | null>(null);
+  const [firebaseLinked, setFirebaseLinked] = useState(false);
+  const [linkingGoogle, setLinkingGoogle] = useState(false);
+  const authTokenRef = useRef('');
+  const passwordSessionRef = useRef<UserProfile | null>(null);
+  const pendingAdminHashRef = useRef('');
   const [activeTab, setActiveTab] = useState<NavKey>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem('kt_theme') === 'dark');
@@ -139,6 +150,7 @@ function WorkspaceApp() {
   const [payrolls, setPayrolls] = useState<PayrollRecord[]>([]);
   const [waLogs, setWaLogs] = useState<WaLog[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
+  const [credentials, setCredentials] = useState<UserCredential[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
 
   const notify = useCallback((type: 'success' | 'error', text: string) => {
@@ -151,10 +163,53 @@ function WorkspaceApp() {
     localStorage.setItem('kt_theme', dark ? 'dark' : 'light');
   }, [dark]);
 
-  const loadAll = useCallback(async (u: UserProfile) => {
-    setLoadingData(true);
-    const isAdmin = u.role === 'super_admin' || u.role === 'admin';
-    try {
+  const getAuthHeader = useCallback(async (): Promise<Record<string, string>> => {
+    if (authTokenRef.current) {
+      return { Authorization: `Bearer ${authTokenRef.current}` };
+    }
+    if (auth.currentUser) {
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        return { Authorization: `Bearer ${idToken}` };
+      } catch {
+        return {};
+      }
+    }
+    return {};
+  }, []);
+
+  const syncCredentialsToServer = useCallback(
+    async (list: UserCredential[]) => {
+      if (list.length === 0) return;
+      const headers = await getAuthHeader();
+      if (!headers.Authorization) return;
+      await fetch('/api/auth/sync-users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          credentials: list.map((c) => ({
+            userId: c.userId,
+            username: c.username,
+            passwordHash: c.passwordHash,
+            displayName: c.displayName,
+            email: c.email || '',
+            phone: c.phone || '',
+            position: c.position || '',
+            role: c.role,
+            active: c.active,
+          })),
+        }),
+      }).catch(() => undefined);
+    },
+    [getAuthHeader]
+  );
+
+  const loadAll = useCallback(
+    async (u: UserProfile) => {
+      if (!auth.currentUser) return;
+      setLoadingData(true);
+      const isAdmin = u.role === 'super_admin' || u.role === 'admin';
+      try {
       const [
         cfg,
         acc,
@@ -208,27 +263,64 @@ function WorkspaceApp() {
       setLeaves(lv);
       setWaLogs(wa);
 
-      if (isAdmin) {
-        const [uList, fList, payList, audList] = await Promise.all([
-          listCollection<UserProfile>('users', 100).catch(() => []),
-          listCollection<FaceSample>('faceSamples', 100).catch(() => []),
-          listCollection<PayrollRecord>('payroll', 120).catch(() => []),
-          listCollection<AuditLog>('auditLogs', 150).catch(() => []),
-        ]);
-        setUsers(uList);
-        setFaceSamples(fList);
-        setPayrolls(payList);
-        setAuditLogs(audList);
+        if (isAdmin) {
+          const [uList, credList, fList, payList, audList] = await Promise.all([
+            listCollection<UserProfile>('users', 100).catch(() => []),
+            listCollection<UserCredential>('userCredentials', 100).catch(() => []),
+            listCollection<FaceSample>('faceSamples', 100).catch(() => []),
+            listCollection<PayrollRecord>('payroll', 120).catch(() => []),
+            listCollection<AuditLog>('auditLogs', 150).catch(() => []),
+          ]);
+          let nextCreds = credList;
+          const pendingHash = pendingAdminHashRef.current;
+          if (pendingHash && auth.currentUser && u.role === 'super_admin') {
+            const adminUname = (u.username || 'admin').toLowerCase();
+            const alreadySaved = credList.some((c) => c.username.toLowerCase() === adminUname);
+            if (!alreadySaved) {
+              try {
+                const payload = {
+                  userId: u.uid || 'user_admin',
+                  username: adminUname,
+                  passwordHash: pendingHash,
+                  displayName: u.displayName || 'Administrator Utama',
+                  email: u.email || '',
+                  phone: u.phone || '',
+                  position: u.position || 'Super Admin',
+                  role: 'super_admin' as const,
+                  active: true,
+                  updatedBy: auth.currentUser.uid,
+                };
+                await createRecord('userCredentials', 'cred_admin', payload);
+                nextCreds = [{ id: 'cred_admin', ...payload }, ...credList];
+                pendingAdminHashRef.current = '';
+              } catch {
+                // Keep pending hash until authorized Google Super Admin links
+              }
+            } else {
+              pendingAdminHashRef.current = '';
+            }
+          }
+          setUsers(uList);
+          setCredentials(nextCreds);
+          setFaceSamples(fList);
+          setPayrolls(payList);
+          setAuditLogs(audList);
+          void syncCredentialsToServer(nextCreds);
+        }
+      } finally {
+        setLoadingData(false);
       }
-    } finally {
-      setLoadingData(false);
-    }
-  }, []);
+    },
+    [syncCredentialsToServer]
+  );
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      setFirebaseLinked(Boolean(fbUser));
       if (!fbUser) {
-        setProfile(null);
+        if (!passwordSessionRef.current) {
+          setProfile(null);
+        }
         setAuthReady(true);
         return;
       }
@@ -240,11 +332,11 @@ function WorkspaceApp() {
           fbUser.emailVerified &&
           fbUser.email?.toLowerCase() === BOOTSTRAPPED_SUPER_ADMIN_EMAIL.toLowerCase();
 
-        let nextProfile: UserProfile;
+        let fbProfile: UserProfile;
         if (snap.exists()) {
-          nextProfile = { id: snap.id, ...(snap.data() as Omit<UserProfile, 'id'>) };
+          fbProfile = { id: snap.id, ...(snap.data() as Omit<UserProfile, 'id'>) };
         } else {
-          nextProfile = {
+          fbProfile = {
             id: fbUser.uid,
             uid: fbUser.uid,
             email: fbUser.email || '',
@@ -256,23 +348,24 @@ function WorkspaceApp() {
             active: true,
           };
           await setDoc(userRef, {
-            uid: nextProfile.uid,
-            email: nextProfile.email,
-            displayName: nextProfile.displayName,
-            photoUrl: nextProfile.photoUrl,
+            uid: fbProfile.uid,
+            email: fbProfile.email,
+            displayName: fbProfile.displayName,
+            photoUrl: fbProfile.photoUrl,
             phone: '',
-            position: nextProfile.position,
-            role: nextProfile.role,
+            position: fbProfile.position,
+            role: fbProfile.role,
             active: true,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          await writeAuditLog(nextProfile, 'LOGIN_FIRST', 'auth', 'Pendaftaran akun pertama kali', nextProfile.uid);
+          await writeAuditLog(fbProfile, 'LOGIN_FIRST', 'auth', 'Pendaftaran akun pertama kali', fbProfile.uid);
         }
 
-        setProfile(nextProfile);
+        const activeProfile = passwordSessionRef.current || fbProfile;
+        setProfile(activeProfile);
         setAuthReady(true);
-        await loadAll(nextProfile);
+        await loadAll(activeProfile);
       } catch (err) {
         console.error('Auth sync error:', err);
         setAuthReady(true);
@@ -281,11 +374,65 @@ function WorkspaceApp() {
     return unsub;
   }, [loadAll]);
 
-  const handleLogout = async () => {
-    if (profile) {
-      await writeAuditLog(profile, 'LOGOUT', 'auth', 'Keluar dari sistem', profile.uid);
+  const handlePasswordLogin = useCallback(
+    (token: string, user: UserProfile, claimedAdminHash?: string) => {
+      authTokenRef.current = token;
+      passwordSessionRef.current = user;
+      if (claimedAdminHash) {
+        pendingAdminHashRef.current = claimedAdminHash;
+      }
+      setAuthToken(token);
+      setPasswordSessionUser(user);
+      setProfile(user);
+      setAuthReady(true);
+      if (auth.currentUser) {
+        void loadAll(user);
+      }
+    },
+    [loadAll]
+  );
+
+  const handleLinkGoogle = async () => {
+    setLinkingGoogle(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      notify('success', 'Akun Google berhasil dihubungkan. Data cloud dimuat.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      notify(
+        'error',
+        msg.includes('popup-closed-by-user')
+          ? 'Jendela login Google ditutup sebelum selesai.'
+          : msg.includes('popup-blocked')
+            ? 'Popup diblokir browser. Izinkan popup lalu coba lagi.'
+            : 'Gagal menghubungkan akun Google.'
+      );
+    } finally {
+      setLinkingGoogle(false);
     }
-    await signOut(auth);
+  };
+
+  const handleLogout = async () => {
+    const token = authTokenRef.current;
+    if (token) {
+      void fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => undefined);
+    }
+    if (profile && auth.currentUser) {
+      await writeAuditLog(profile, 'LOGOUT', 'auth', 'Keluar dari sistem', profile.uid).catch(() => undefined);
+    }
+    authTokenRef.current = '';
+    passwordSessionRef.current = null;
+    pendingAdminHashRef.current = '';
+    setAuthToken('');
+    setPasswordSessionUser(null);
+    setCredentials([]);
+    setProfile(null);
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
   };
 
   const handleSeedDemo = async () => {
@@ -308,7 +455,7 @@ function WorkspaceApp() {
   }
 
   if (!profile) {
-    return <LoginPage />;
+    return <LoginPage onPasswordLogin={handlePasswordLogin} />;
   }
 
   const refresh = () => loadAll(profile);
@@ -431,6 +578,26 @@ function WorkspaceApp() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+          {!firebaseLinked && (authToken || passwordSessionUser) && (
+            <div className="mb-5 p-3.5 rounded-lg border border-amber-200 dark:border-amber-900/70 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-3 no-print">
+              <div className="flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+                <Link2 className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                <span>
+                  Anda masuk dengan username &amp; password. Hubungkan akun Google agar data cloud
+                  dapat dibaca dan disimpan secara langsung.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleLinkGoogle()}
+                disabled={linkingGoogle}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-60 rounded-lg cursor-pointer shrink-0"
+              >
+                {linkingGoogle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                Hubungkan Akun Google
+              </button>
+            </div>
+          )}
           {activeTab === 'dashboard' && (
             <DashboardPage
               user={profile}
@@ -550,7 +717,15 @@ function WorkspaceApp() {
             />
           )}
           {activeTab === 'pengguna' && (
-            <UsersPage currentUser={profile} users={users} onReload={refresh} notify={notify} />
+            <UsersPage
+              currentUser={profile}
+              users={users}
+              credentials={credentials}
+              getAuthHeader={getAuthHeader}
+              firebaseLinked={firebaseLinked}
+              onReload={refresh}
+              notify={notify}
+            />
           )}
           {activeTab === 'pengaturan' && (
             <SettingsPage user={profile} settings={settings} auditLogs={auditLogs} onReload={refresh} notify={notify} />

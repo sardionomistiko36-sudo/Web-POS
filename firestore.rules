@@ -61,8 +61,9 @@ service cloud.firestore {
     // Entity validators
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'phone', 'position', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'email', 'displayName', 'photoUrl', 'phone', 'position', 'role', 'active', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
+        && isOptStr(data, 'username', 48)
         && isStr(data.email, 160)
         && isStr(data.displayName, 120)
         && isOptStr(data, 'photoUrl', 500)
@@ -70,6 +71,21 @@ service cloud.firestore {
         && isOptStr(data, 'position', 80)
         && data.role in ['super_admin', 'admin', 'kasir', 'operator', 'teknisi', 'fotografer', 'karyawan', 'viewer']
         && data.active is bool;
+    }
+
+    function isValidUserCredential(data) {
+      return data.keys().hasAll(['userId', 'username', 'passwordHash', 'displayName', 'role', 'active', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'username', 'passwordHash', 'displayName', 'email', 'phone', 'position', 'role', 'active', 'updatedBy', 'createdAt', 'updatedAt'])
+        && isStr(data.userId, 128)
+        && isStr(data.username, 48)
+        && isStr(data.passwordHash, 256)
+        && isStr(data.displayName, 120)
+        && isOptStr(data, 'email', 160)
+        && isOptStr(data, 'phone', 32)
+        && isOptStr(data, 'position', 80)
+        && data.role in ['super_admin', 'admin', 'kasir', 'operator', 'teknisi', 'fotografer', 'karyawan', 'viewer']
+        && data.active is bool
+        && isStr(data.updatedBy, 128);
     }
 
     function isValidSetting(data) {
@@ -452,11 +468,29 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'phone', 'position', 'role', 'active', 'updatedAt']))
-          || (isAdmin() && existing().role != 'super_admin' && incoming().role != 'super_admin' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'phone', 'position', 'role', 'active', 'updatedAt']))
-          || (request.auth.uid == userId && incoming().role == existing().role && incoming().active == existing().active && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'phone', 'position', 'updatedAt']))
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'photoUrl', 'phone', 'position', 'role', 'active', 'updatedAt']))
+          || (isAdmin() && existing().role != 'super_admin' && incoming().role != 'super_admin' && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'photoUrl', 'phone', 'position', 'role', 'active', 'updatedAt']))
+          || (request.auth.uid == userId && incoming().role == existing().role && incoming().active == existing().active && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'photoUrl', 'phone', 'position', 'updatedAt']))
         );
       allow delete: if false;
+    }
+
+    // 2b. Username/Password credentials (scrypt hashes only; strictly Admin/Super Admin)
+    match /userCredentials/{credId} {
+      allow get: if isAdmin() && isValidId(credId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(credId) && isValidUserCredential(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperAdmin() || incoming().role != 'super_admin');
+      allow update: if isAdmin() && isValidId(credId) && isValidUserCredential(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (isSuperAdmin() || (existing().role != 'super_admin' && incoming().role != 'super_admin'));
+      allow delete: if isAdmin() && isValidId(credId)
+        && (isSuperAdmin() || existing().role != 'super_admin');
     }
 
     // 3. Company settings

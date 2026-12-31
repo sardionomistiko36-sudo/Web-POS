@@ -6,6 +6,7 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 48 },
         "email": { "type": "string", "maxLength": 160 },
         "displayName": { "type": "string", "maxLength": 120 },
         "photoUrl": { "type": "string", "maxLength": 500 },
@@ -17,6 +18,26 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "displayName", "role", "active", "createdAt", "updatedAt"]
+    },
+    "UserCredential": {
+      "title": "UserCredential",
+      "description": "Akun login berbasis username dan hash password scrypt (khusus dikelola Admin/Super Admin).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 48 },
+        "passwordHash": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "position": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "kasir", "operator", "teknisi", "fotografer", "karyawan", "viewer"] },
+        "active": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "passwordHash", "displayName", "role", "active", "updatedBy", "createdAt", "updatedAt"]
     },
     "CompanySetting": {
       "title": "CompanySetting",
@@ -468,6 +489,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },
       "description": "Profil pengguna dan hak akses RBAC."
+    },
+    "/userCredentials/{credId}": {
+      "schema": { "$ref": "#/entities/UserCredential" },
+      "description": "Kredensial username dan hash password scrypt (khusus Admin/Super Admin)."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/CompanySetting" },

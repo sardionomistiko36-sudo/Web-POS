@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
@@ -42,6 +43,486 @@ const inspectFaceSchema = z.object({
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
+});
+
+// =====================================================================
+// Authentication & Password Security (scrypt + HMAC Bearer Session)
+// =====================================================================
+const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'sardionomistiko36@guru.smk.belajar.id';
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+let firebaseApiKey = '';
+try {
+  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    firebaseApiKey = typeof parsedCfg.apiKey === 'string' ? parsedCfg.apiKey : '';
+  }
+} catch {
+  firebaseApiKey = '';
+}
+
+type RoleKey =
+  | 'super_admin'
+  | 'admin'
+  | 'kasir'
+  | 'operator'
+  | 'teknisi'
+  | 'fotografer'
+  | 'karyawan'
+  | 'viewer';
+
+interface StoredCredential {
+  userId: string;
+  username: string;
+  passwordHash: string;
+  displayName: string;
+  email: string;
+  phone: string;
+  position: string;
+  role: RoleKey;
+  active: boolean;
+}
+
+interface SessionPayload {
+  uid: string;
+  username: string;
+  email: string;
+  displayName: string;
+  role: RoleKey;
+  position: string;
+  phone: string;
+  active: boolean;
+  exp: number;
+}
+
+const credentialMap = new Map<string, StoredCredential>();
+let claimedAdminHash = '';
+const getAdminUsername = () => (process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase() || 'admin';
+const getEnvAdminPassword = () => (process.env.ADMIN_PASSWORD || '').trim();
+
+const hashPassword = (plain: string): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const salt = crypto.randomBytes(16).toString('hex');
+    crypto.scrypt(plain, salt, 64, (err, derived) => {
+      if (err) reject(err);
+      else resolve(`${salt}:${derived.toString('hex')}`);
+    });
+  });
+
+const verifyPasswordHash = (plain: string, stored: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    const parts = stored.split(':');
+    if (parts.length !== 2) {
+      resolve(false);
+      return;
+    }
+    const [salt, keyHex] = parts;
+    if (!salt || !keyHex) {
+      resolve(false);
+      return;
+    }
+    crypto.scrypt(plain, salt, 64, (err, derived) => {
+      if (err) {
+        resolve(false);
+        return;
+      }
+      try {
+        const expected = Buffer.from(keyHex, 'hex');
+        if (expected.length !== derived.length) {
+          resolve(false);
+          return;
+        }
+        resolve(crypto.timingSafeEqual(derived, expected));
+      } catch {
+        resolve(false);
+      }
+    });
+  });
+
+const safeEqualText = (a: string, b: string): boolean => {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+};
+
+const signToken = (payload: Omit<SessionPayload, 'exp'>): string => {
+  const full: SessionPayload = { ...payload, exp: Date.now() + SESSION_TTL_MS };
+  const body = Buffer.from(JSON.stringify(full), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
+  return `${body}.${sig}`;
+};
+
+const verifyToken = (token: string): SessionPayload | null => {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
+  if (!safeEqualText(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as SessionPayload;
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now() || !parsed.active) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const extractBearer = (req: express.Request): string => {
+  const hdr = req.headers.authorization || '';
+  return hdr.startsWith('Bearer ') ? hdr.slice(7).trim() : '';
+};
+
+const verifyFirebaseAdminIdToken = async (idToken: string): Promise<SessionPayload | null> => {
+  if (!firebaseApiKey || !idToken) return null;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseApiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; displayName?: string }>;
+    };
+    const u = data.users?.[0];
+    if (!u || !u.emailVerified || !u.email) return null;
+    if (u.email.toLowerCase() !== BOOTSTRAPPED_SUPER_ADMIN_EMAIL.toLowerCase()) return null;
+    return {
+      uid: u.localId || 'super_admin_google',
+      username: getAdminUsername(),
+      email: u.email,
+      displayName: u.displayName || 'Super Admin',
+      role: 'super_admin',
+      position: 'Pemilik Usaha',
+      phone: '',
+      active: true,
+      exp: Date.now() + SESSION_TTL_MS,
+    };
+  } catch {
+    return null;
+  }
+};
+
+const requireAuth = async (req: express.Request): Promise<SessionPayload | null> => {
+  const token = extractBearer(req);
+  if (!token) return null;
+  const local = verifyToken(token);
+  if (local) return local;
+  return verifyFirebaseAdminIdToken(token);
+};
+
+const isAdminRole = (role: RoleKey): boolean => role === 'super_admin' || role === 'admin';
+
+const ROLE_ENUM = z.enum([
+  'super_admin',
+  'admin',
+  'kasir',
+  'operator',
+  'teknisi',
+  'fotografer',
+  'karyawan',
+  'viewer',
+]);
+
+const usernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(3)
+  .max(40)
+  .regex(/^[a-z0-9._-]+$/, 'Username hanya boleh huruf kecil, angka, titik, garis bawah, atau tanda hubung.');
+
+const loginSchema = z.object({
+  username: z.string().trim().min(1).max(64),
+  password: z.string().min(1).max(128),
+});
+
+const setupAdminSchema = z.object({
+  username: usernameSchema.optional(),
+  password: z.string().min(6, 'Password minimal 6 karakter.').max(128),
+});
+
+const hashPasswordSchema = z.object({
+  password: z.string().min(6, 'Password minimal 6 karakter.').max(128),
+});
+
+const syncCredentialItemSchema = z.object({
+  userId: z.string().min(1).max(128),
+  username: usernameSchema,
+  passwordHash: z.string().min(20).max(256),
+  displayName: z.string().min(1).max(120),
+  email: z.string().max(160).optional().default(''),
+  phone: z.string().max(32).optional().default(''),
+  position: z.string().max(80).optional().default(''),
+  role: ROLE_ENUM,
+  active: z.boolean(),
+});
+
+const syncUsersSchema = z.object({
+  credentials: z.array(syncCredentialItemSchema).max(200),
+});
+
+const changePasswordSchema = z.object({
+  username: usernameSchema.optional(),
+  currentPassword: z.string().max(128).optional(),
+  newPassword: z.string().min(6, 'Password baru minimal 6 karakter.').max(128),
+});
+
+app.get('/api/auth/status', (_req, res) => {
+  const adminUser = getAdminUsername();
+  const envManaged = getEnvAdminPassword().length > 0;
+  const adminRecord = credentialMap.get(adminUser);
+  const adminConfigured = envManaged || claimedAdminHash.length > 0 || Boolean(adminRecord?.passwordHash);
+  res.json({
+    adminConfigured,
+    adminUsername: adminUser,
+    envManaged,
+    userCount: credentialMap.size,
+  });
+});
+
+app.post('/api/auth/setup-admin', async (req, res) => {
+  try {
+    if (getEnvAdminPassword().length > 0 || claimedAdminHash.length > 0) {
+      res.status(409).json({ error: 'Password admin sudah dikonfigurasi. Silakan masuk dengan form login.' });
+      return;
+    }
+    const parsed = setupAdminSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Input setup admin tidak valid.' });
+      return;
+    }
+    const adminUsername = getAdminUsername();
+    const chosenUsername = parsed.data.username || adminUsername;
+    if (chosenUsername !== adminUsername) {
+      res.status(400).json({ error: `Username admin utama harus "${adminUsername}".` });
+      return;
+    }
+    const passwordHash = await hashPassword(parsed.data.password);
+    claimedAdminHash = passwordHash;
+    const userPayload = {
+      uid: `usr_${adminUsername}`,
+      username: adminUsername,
+      email: BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+      displayName: 'Administrator Utama',
+      role: 'super_admin' as RoleKey,
+      position: 'Super Admin',
+      phone: '',
+      active: true,
+    };
+    const token = signToken(userPayload);
+    res.json({
+      token,
+      user: userPayload,
+      passwordHash,
+    });
+  } catch (err) {
+    console.error('setup-admin error:', err);
+    res.status(500).json({ error: 'Gagal menyimpan konfigurasi password admin.' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const parsed = loginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Masukkan username dan password.' });
+      return;
+    }
+    const uname = parsed.data.username.trim().toLowerCase();
+    const pass = parsed.data.password;
+    const adminUsername = getAdminUsername();
+    const envAdminPass = getEnvAdminPassword();
+
+    // 1. Check primary admin account (env password always overrides any claimed fallback hash)
+    if (uname === adminUsername) {
+      const dbAdmin = credentialMap.get(adminUsername);
+      let ok = false;
+      if (envAdminPass.length > 0) {
+        ok = safeEqualText(pass, envAdminPass);
+      } else if (claimedAdminHash.length > 0) {
+        ok = await verifyPasswordHash(pass, claimedAdminHash);
+      } else if (dbAdmin?.passwordHash) {
+        ok = await verifyPasswordHash(pass, dbAdmin.passwordHash);
+      } else {
+        res.status(412).json({
+          error: 'Password admin belum diatur. Gunakan form Pengaturan Awal Admin di bawah.',
+          needsSetup: true,
+        });
+        return;
+      }
+
+      if (!ok) {
+        res.status(401).json({ error: 'Username atau password salah.' });
+        return;
+      }
+      if (dbAdmin && !dbAdmin.active) {
+        res.status(403).json({ error: 'Akun ini sedang dinonaktifkan.' });
+        return;
+      }
+      const userPayload = {
+        uid: dbAdmin?.userId || `usr_${adminUsername}`,
+        username: adminUsername,
+        email: dbAdmin?.email || BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+        displayName: dbAdmin?.displayName || 'Administrator Utama',
+        role: (dbAdmin?.role || 'super_admin') as RoleKey,
+        position: dbAdmin?.position || 'Super Admin',
+        phone: dbAdmin?.phone || '',
+        active: true,
+      };
+      const token = signToken(userPayload);
+      res.json({ token, user: userPayload });
+      return;
+    }
+
+    // 2. Check database users synced from Firestore userCredentials
+    const record = credentialMap.get(uname);
+    if (!record || !record.passwordHash) {
+      res.status(401).json({ error: 'Username atau password salah.' });
+      return;
+    }
+    const valid = await verifyPasswordHash(pass, record.passwordHash);
+    if (!valid) {
+      res.status(401).json({ error: 'Username atau password salah.' });
+      return;
+    }
+    if (!record.active) {
+      res.status(403).json({ error: 'Akun Anda sedang dinonaktifkan. Hubungi Administrator.' });
+      return;
+    }
+
+    const userPayload = {
+      uid: record.userId,
+      username: record.username,
+      email: record.email || `${record.username}@karyaterpadu.local`,
+      displayName: record.displayName,
+      role: record.role,
+      position: record.position,
+      phone: record.phone,
+      active: record.active,
+    };
+    const token = signToken(userPayload);
+    res.json({ token, user: userPayload });
+  } catch (err) {
+    console.error('login error:', err);
+    res.status(500).json({ error: 'Terjadi kesalahan saat memproses login.' });
+  }
+});
+
+app.get('/api/auth/me', async (req, res) => {
+  const session = await requireAuth(req);
+  if (!session) {
+    res.status(401).json({ error: 'Sesi tidak valid atau telah berakhir.' });
+    return;
+  }
+  res.json({ user: session });
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/hash-password', async (req, res) => {
+  const session = await requireAuth(req);
+  if (!session || !isAdminRole(session.role)) {
+    res.status(403).json({ error: 'Hanya Admin atau Super Admin yang dapat mengelola password pengguna.' });
+    return;
+  }
+  const parsed = hashPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Password tidak valid.' });
+    return;
+  }
+  try {
+    const passwordHash = await hashPassword(parsed.data.password);
+    res.json({ passwordHash });
+  } catch {
+    res.status(500).json({ error: 'Gagal mengenkripsi password.' });
+  }
+});
+
+app.post('/api/auth/sync-users', async (req, res) => {
+  const session = await requireAuth(req);
+  if (!session || !isAdminRole(session.role)) {
+    res.status(403).json({ error: 'Akses ditolak.' });
+    return;
+  }
+  const parsed = syncUsersSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Data sinkronisasi pengguna tidak valid.' });
+    return;
+  }
+  credentialMap.clear();
+  for (const c of parsed.data.credentials) {
+    const uname = c.username.toLowerCase();
+    credentialMap.set(uname, {
+      userId: c.userId,
+      username: uname,
+      passwordHash: c.passwordHash,
+      displayName: c.displayName,
+      email: c.email || '',
+      phone: c.phone || '',
+      position: c.position || '',
+      role: c.role,
+      active: c.active,
+    });
+    if (uname === getAdminUsername() && !claimedAdminHash && getEnvAdminPassword().length === 0) {
+      claimedAdminHash = c.passwordHash;
+    }
+  }
+  res.json({ ok: true, count: credentialMap.size });
+});
+
+app.post('/api/auth/change-password', async (req, res) => {
+  const session = await requireAuth(req);
+  if (!session) {
+    res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+    return;
+  }
+  const parsed = changePasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Input ganti password tidak valid.' });
+    return;
+  }
+  const targetUsername = (parsed.data.username || session.username).toLowerCase();
+  const isSelf = targetUsername === session.username.toLowerCase();
+  if (!isSelf && !isAdminRole(session.role)) {
+    res.status(403).json({ error: 'Tidak memiliki izin mengubah password pengguna lain.' });
+    return;
+  }
+  try {
+    if (isSelf && !isAdminRole(session.role)) {
+      const current = credentialMap.get(targetUsername);
+      if (!current || !parsed.data.currentPassword) {
+        res.status(400).json({ error: 'Masukkan password saat ini.' });
+        return;
+      }
+      const match = await verifyPasswordHash(parsed.data.currentPassword, current.passwordHash);
+      if (!match) {
+        res.status(401).json({ error: 'Password saat ini salah.' });
+        return;
+      }
+    }
+    const newHash = await hashPassword(parsed.data.newPassword);
+    const existing = credentialMap.get(targetUsername);
+    if (existing) {
+      credentialMap.set(targetUsername, { ...existing, passwordHash: newHash });
+    }
+    if (targetUsername === getAdminUsername() && getEnvAdminPassword().length === 0) {
+      claimedAdminHash = newHash;
+    }
+    res.json({ ok: true, passwordHash: newHash });
+  } catch {
+    res.status(500).json({ error: 'Gagal memperbarui password.' });
+  }
 });
 
 app.post('/api/ai/inspect-face', async (req, res) => {
