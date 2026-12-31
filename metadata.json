@@ -1,0 +1,6 @@
+{
+  "name": "KaryaTerpadu — Manajemen Usaha Terpadu",
+  "description": "Sistem terpadu Percetakan, Penjualan POS, Jasa Servis, Booking Foto, Keuangan, WhatsApp, Absensi AI Wajah, dan Laporan Usaha.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

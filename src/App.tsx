@@ -1,0 +1,572 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  BarChart3,
+  Camera,
+  FileBarChart2,
+  Layers,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MessageCircle,
+  Moon,
+  Package,
+  Printer,
+  Settings,
+  Shield,
+  ShoppingCart,
+  Sun,
+  Truck,
+  UserCheck,
+  Users,
+  Wallet,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, BOOTSTRAPPED_SUPER_ADMIN_EMAIL, db } from './lib/firebase.ts';
+import {
+  listCollection,
+  listMyLeaveRequests,
+  loadCompanySettings,
+  seedSampleBusinessData,
+  writeAuditLog,
+} from './lib/db.ts';
+import type {
+  AttendanceRecord,
+  AuditLog,
+  CashAccount,
+  CompanySetting,
+  Customer,
+  Employee,
+  FaceSample,
+  FinancialTx,
+  LeaveRequest,
+  NavKey,
+  PayrollRecord,
+  PhotoBooking,
+  PhotoPackage,
+  PrintOrder,
+  Product,
+  Sale,
+  ServiceOrder,
+  StockMovement,
+  Supplier,
+  UserProfile,
+  WaLog,
+} from './types.ts';
+import { DEFAULT_WA_TEMPLATES, ROLE_LABELS } from './types.ts';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { ToastBanner } from './components/UI.tsx';
+import { LoginPage } from './pages/LoginPage.tsx';
+import { DashboardPage } from './pages/DashboardPage.tsx';
+import { FinancePage } from './pages/FinancePage.tsx';
+import { SalesPosPage } from './pages/SalesPosPage.tsx';
+import { ProductsPage } from './pages/ProductsPage.tsx';
+import { PrintOrdersPage } from './pages/PrintOrdersPage.tsx';
+import { ServiceOrdersPage } from './pages/ServiceOrdersPage.tsx';
+import { PhotoBookingPage } from './pages/PhotoBookingPage.tsx';
+import { AiAttendancePage } from './pages/AiAttendancePage.tsx';
+import { EmployeesPage } from './pages/EmployeesPage.tsx';
+import { CustomersPage, SuppliersPage } from './pages/CustomersSuppliersPage.tsx';
+import { WhatsappPage } from './pages/WhatsappPage.tsx';
+import { ReportsPage } from './pages/ReportsPage.tsx';
+import { SettingsPage, UsersPage } from './pages/UsersSettingsPage.tsx';
+
+const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { key: 'keuangan', label: 'Keuangan', icon: Wallet },
+  { key: 'penjualan', label: 'Penjualan', icon: ShoppingCart },
+  { key: 'produk', label: 'Produk & Stok', icon: Package },
+  { key: 'percetakan', label: 'Percetakan', icon: Printer },
+  { key: 'servis', label: 'Jasa Servis', icon: Wrench },
+  { key: 'booking', label: 'Booking Foto', icon: Camera },
+  { key: 'whatsapp', label: 'WhatsApp', icon: MessageCircle },
+  { key: 'absensi', label: 'Absensi AI', icon: UserCheck },
+  { key: 'karyawan', label: 'Karyawan', icon: Users },
+  { key: 'pelanggan', label: 'Pelanggan', icon: Shield },
+  { key: 'supplier', label: 'Supplier', icon: Truck },
+  { key: 'laporan', label: 'Laporan', icon: FileBarChart2 },
+  { key: 'pengguna', label: 'Pengguna', icon: BarChart3 },
+  { key: 'pengaturan', label: 'Pengaturan', icon: Settings },
+];
+
+const INITIAL_SETTINGS: CompanySetting = {
+  businessName: 'KaryaTerpadu',
+  tagline: 'Percetakan · Penjualan · Jasa Servis · Studio Foto',
+  address: 'Jl. Merdeka No. 45, Kota Nusantara',
+  whatsapp: '6281234567890',
+  email: 'admin@karyaterpadu.id',
+  bankInfo: 'BCA 1234567890 a.n. KaryaTerpadu',
+  taxPercent: 0,
+  invoicePrefix: 'INV',
+  printPrefix: 'CTK',
+  servicePrefix: 'SRV',
+  bookingPrefix: 'FTO',
+  receiptFooter: 'Terima kasih telah bertransaksi bersama kami.',
+  workStart: '08:00',
+  workEnd: '17:00',
+  lateToleranceMin: 15,
+  waTemplates: DEFAULT_WA_TEMPLATES,
+};
+
+function WorkspaceApp() {
+  const [authReady, setAuthReady] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [activeTab, setActiveTab] = useState<NavKey>('dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [dark, setDark] = useState(() => localStorage.getItem('kt_theme') === 'dark');
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [loadingData, setLoadingData] = useState(false);
+
+  // Domain states
+  const [settings, setSettings] = useState<CompanySetting>(INITIAL_SETTINGS);
+  const [accounts, setAccounts] = useState<CashAccount[]>([]);
+  const [transactions, setTransactions] = useState<FinancialTx[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [sales, setSales] = useState<Sale[]>([]);
+  const [printOrders, setPrintOrders] = useState<PrintOrder[]>([]);
+  const [serviceOrders, setServiceOrders] = useState<ServiceOrder[]>([]);
+  const [photoBookings, setPhotoBookings] = useState<PhotoBooking[]>([]);
+  const [photoPackages, setPhotoPackages] = useState<PhotoPackage[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [faceSamples, setFaceSamples] = useState<FaceSample[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
+  const [payrolls, setPayrolls] = useState<PayrollRecord[]>([]);
+  const [waLogs, setWaLogs] = useState<WaLog[]>([]);
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+
+  const notify = useCallback((type: 'success' | 'error', text: string) => {
+    setToast({ type, text });
+    window.setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+    localStorage.setItem('kt_theme', dark ? 'dark' : 'light');
+  }, [dark]);
+
+  const loadAll = useCallback(async (u: UserProfile) => {
+    setLoadingData(true);
+    const isAdmin = u.role === 'super_admin' || u.role === 'admin';
+    try {
+      const [
+        cfg,
+        acc,
+        tx,
+        prod,
+        mv,
+        cust,
+        sup,
+        sl,
+        pr,
+        srv,
+        bk,
+        pkg,
+        emp,
+        att,
+        lv,
+        wa,
+      ] = await Promise.all([
+        loadCompanySettings().catch(() => INITIAL_SETTINGS),
+        listCollection<CashAccount>('cashAccounts', 50).catch(() => []),
+        listCollection<FinancialTx>('transactions', 200).catch(() => []),
+        listCollection<Product>('products', 200).catch(() => []),
+        listCollection<StockMovement>('stockMovements', 120).catch(() => []),
+        listCollection<Customer>('customers', 150).catch(() => []),
+        listCollection<Supplier>('suppliers', 100).catch(() => []),
+        listCollection<Sale>('sales', 150).catch(() => []),
+        listCollection<PrintOrder>('printOrders', 150).catch(() => []),
+        listCollection<ServiceOrder>('serviceOrders', 150).catch(() => []),
+        listCollection<PhotoBooking>('photoBookings', 150).catch(() => []),
+        listCollection<PhotoPackage>('photoPackages', 100).catch(() => []),
+        listCollection<Employee>('employees', 100).catch(() => []),
+        listCollection<AttendanceRecord>('attendance', 200).catch(() => []),
+        isAdmin ? listCollection<LeaveRequest>('leaveRequests', 100).catch(() => []) : listMyLeaveRequests(u.uid).catch(() => []),
+        listCollection<WaLog>('waLogs', 100).catch(() => []),
+      ]);
+
+      setSettings(cfg);
+      setAccounts(acc);
+      setTransactions(tx);
+      setProducts(prod);
+      setMovements(mv);
+      setCustomers(cust);
+      setSuppliers(sup);
+      setSales(sl);
+      setPrintOrders(pr);
+      setServiceOrders(srv);
+      setPhotoBookings(bk);
+      setPhotoPackages(pkg);
+      setEmployees(emp);
+      setAttendance(att);
+      setLeaves(lv);
+      setWaLogs(wa);
+
+      if (isAdmin) {
+        const [uList, fList, payList, audList] = await Promise.all([
+          listCollection<UserProfile>('users', 100).catch(() => []),
+          listCollection<FaceSample>('faceSamples', 100).catch(() => []),
+          listCollection<PayrollRecord>('payroll', 120).catch(() => []),
+          listCollection<AuditLog>('auditLogs', 150).catch(() => []),
+        ]);
+        setUsers(uList);
+        setFaceSamples(fList);
+        setPayrolls(payList);
+        setAuditLogs(audList);
+      }
+    } finally {
+      setLoadingData(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setProfile(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const userRef = doc(db, 'users', fbUser.uid);
+        const snap = await getDoc(userRef);
+        const isBootstrap =
+          fbUser.emailVerified &&
+          fbUser.email?.toLowerCase() === BOOTSTRAPPED_SUPER_ADMIN_EMAIL.toLowerCase();
+
+        let nextProfile: UserProfile;
+        if (snap.exists()) {
+          nextProfile = { id: snap.id, ...(snap.data() as Omit<UserProfile, 'id'>) };
+        } else {
+          nextProfile = {
+            id: fbUser.uid,
+            uid: fbUser.uid,
+            email: fbUser.email || '',
+            displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Pengguna',
+            photoUrl: fbUser.photoURL || '/src/assets/images/avatar_owner_default_1798735259755.jpg',
+            phone: '',
+            position: isBootstrap ? 'Pemilik Usaha' : 'Staf',
+            role: isBootstrap ? 'super_admin' : 'viewer',
+            active: true,
+          };
+          await setDoc(userRef, {
+            uid: nextProfile.uid,
+            email: nextProfile.email,
+            displayName: nextProfile.displayName,
+            photoUrl: nextProfile.photoUrl,
+            phone: '',
+            position: nextProfile.position,
+            role: nextProfile.role,
+            active: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await writeAuditLog(nextProfile, 'LOGIN_FIRST', 'auth', 'Pendaftaran akun pertama kali', nextProfile.uid);
+        }
+
+        setProfile(nextProfile);
+        setAuthReady(true);
+        await loadAll(nextProfile);
+      } catch (err) {
+        console.error('Auth sync error:', err);
+        setAuthReady(true);
+      }
+    });
+    return unsub;
+  }, [loadAll]);
+
+  const handleLogout = async () => {
+    if (profile) {
+      await writeAuditLog(profile, 'LOGOUT', 'auth', 'Keluar dari sistem', profile.uid);
+    }
+    await signOut(auth);
+  };
+
+  const handleSeedDemo = async () => {
+    if (!profile) return;
+    try {
+      await seedSampleBusinessData(profile);
+      await loadAll(profile);
+      notify('success', 'Data contoh usaha berhasil dimuat ke database.');
+    } catch {
+      notify('error', 'Gagal memuat data contoh.');
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-500">
+        Memuat KaryaTerpadu...
+      </div>
+    );
+  }
+
+  if (!profile) {
+    return <LoginPage />;
+  }
+
+  const refresh = () => loadAll(profile);
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-950/50 lg:hidden no-print"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      {/* Sidebar */}
+      <aside
+        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-64 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col transition-transform duration-200 no-print ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
+      >
+        <div className="h-16 px-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0">
+              <Layers className="w-4 h-4" />
+            </div>
+            <span className="font-display font-bold text-base tracking-tight truncate">
+              {settings.businessName || 'KaryaTerpadu'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden p-1 text-slate-500"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.key);
+                  setSidebarOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2 text-sm rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 shrink-0">
+          <div className="flex items-center gap-2.5 mb-3">
+            <img
+              src={profile.photoUrl || '/src/assets/images/avatar_owner_default_1798735259755.jpg'}
+              alt={profile.displayName}
+              referrerPolicy="no-referrer"
+              className="w-9 h-9 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold truncate">{profile.displayName}</p>
+              <p className="text-[11px] text-slate-500 truncate">{ROLE_LABELS[profile.role]}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDark((d) => !d)}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              {dark ? 'Terang' : 'Gelap'}
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Keluar
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 no-print">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Buka menu"
+              className="lg:hidden p-1.5 text-slate-600 dark:text-slate-300 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <span className="text-xs text-slate-500 whitespace-nowrap truncate">
+              {settings.businessName} /{' '}
+              <span className="text-slate-900 dark:text-slate-100 font-medium">
+                {NAV_ITEMS.find((n) => n.key === activeTab)?.label}
+              </span>
+            </span>
+          </div>
+          <span className="text-xs text-slate-500 whitespace-nowrap shrink-0 hidden sm:inline">
+            {new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+          </span>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+          {activeTab === 'dashboard' && (
+            <DashboardPage
+              user={profile}
+              accounts={accounts}
+              transactions={transactions}
+              sales={sales}
+              printOrders={printOrders}
+              serviceOrders={serviceOrders}
+              photoBookings={photoBookings}
+              customers={customers}
+              suppliers={suppliers}
+              employees={employees}
+              attendance={attendance}
+              loading={loadingData}
+              onRefresh={refresh}
+              onSeedDemo={handleSeedDemo}
+              onNavigate={setActiveTab}
+            />
+          )}
+          {activeTab === 'keuangan' && (
+            <FinancePage user={profile} accounts={accounts} transactions={transactions} onReload={refresh} notify={notify} />
+          )}
+          {activeTab === 'penjualan' && (
+            <SalesPosPage
+              user={profile}
+              settings={settings}
+              products={products}
+              customers={customers}
+              accounts={accounts}
+              sales={sales}
+              onReload={refresh}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'produk' && (
+            <ProductsPage user={profile} products={products} suppliers={suppliers} movements={movements} onReload={refresh} notify={notify} />
+          )}
+          {activeTab === 'percetakan' && (
+            <PrintOrdersPage
+              user={profile}
+              settings={settings}
+              orders={printOrders}
+              customers={customers}
+              accounts={accounts}
+              onReload={refresh}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'servis' && (
+            <ServiceOrdersPage
+              user={profile}
+              settings={settings}
+              orders={serviceOrders}
+              customers={customers}
+              accounts={accounts}
+              onReload={refresh}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'booking' && (
+            <PhotoBookingPage
+              user={profile}
+              settings={settings}
+              bookings={photoBookings}
+              photoPackages={photoPackages}
+              customers={customers}
+              accounts={accounts}
+              onReload={refresh}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'whatsapp' && (
+            <WhatsappPage user={profile} settings={settings} customers={customers} waLogs={waLogs} onReload={refresh} notify={notify} />
+          )}
+          {activeTab === 'absensi' && (
+            <AiAttendancePage
+              user={profile}
+              settings={settings}
+              employees={employees}
+              faceSamples={faceSamples}
+              attendance={attendance}
+              leaves={leaves}
+              onReload={refresh}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'karyawan' && (
+            <EmployeesPage
+              user={profile}
+              settings={settings}
+              employees={employees}
+              faceSamples={faceSamples}
+              payrolls={payrolls}
+              accounts={accounts}
+              onReload={refresh}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'pelanggan' && (
+            <CustomersPage user={profile} customers={customers} onReload={refresh} notify={notify} />
+          )}
+          {activeTab === 'supplier' && (
+            <SuppliersPage user={profile} suppliers={suppliers} onReload={refresh} notify={notify} />
+          )}
+          {activeTab === 'laporan' && (
+            <ReportsPage
+              transactions={transactions}
+              sales={sales}
+              printOrders={printOrders}
+              serviceOrders={serviceOrders}
+              photoBookings={photoBookings}
+              products={products}
+              customers={customers}
+              suppliers={suppliers}
+              attendance={attendance}
+              payrolls={payrolls}
+            />
+          )}
+          {activeTab === 'pengguna' && (
+            <UsersPage currentUser={profile} users={users} onReload={refresh} notify={notify} />
+          )}
+          {activeTab === 'pengaturan' && (
+            <SettingsPage user={profile} settings={settings} auditLogs={auditLogs} onReload={refresh} notify={notify} />
+          )}
+        </main>
+      </div>
+
+      <ToastBanner toast={toast} onClear={() => setToast(null)} />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <WorkspaceApp />
+    </ErrorBoundary>
+  );
+}

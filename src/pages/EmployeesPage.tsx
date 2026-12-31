@@ -1,0 +1,530 @@
+import { useState } from 'react';
+import { Camera, Edit3, FileText, Plus, Printer, ShieldCheck } from 'lucide-react';
+import type { CashAccount, CompanySetting, Employee, FaceSample, PayrollRecord, UserProfile } from '../types.ts';
+import { createRecord, recordCashTransaction, removeRecord, updateRecord, writeAuditLog } from '../lib/db.ts';
+import { currentMonthISO, formatDateID, formatRp, genDocNo, safeId, todayISO } from '../lib/utils.ts';
+import { Field, Modal, PageHeader, StatusText, btnPrimary, btnSecondary, inputCls, statusTone } from '../components/UI.tsx';
+import { EmployeeFaceCapture, type PendingFaceSample } from '../components/EmployeeFaceCapture.tsx';
+
+interface EmpProps {
+  user: UserProfile;
+  settings: CompanySetting;
+  employees: Employee[];
+  faceSamples: FaceSample[];
+  payrolls: PayrollRecord[];
+  accounts: CashAccount[];
+  onReload: () => Promise<void>;
+  notify: (type: 'success' | 'error', text: string) => void;
+}
+
+export function EmployeesPage({
+  user,
+  settings,
+  employees,
+  faceSamples,
+  payrolls,
+  accounts,
+  onReload,
+  notify,
+}: EmpProps) {
+  const [tab, setTab] = useState<'list' | 'payroll'>('list');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalTab, setModalTab] = useState<'info' | 'face'>('info');
+  const [editing, setEditing] = useState<Employee | null>(null);
+  const [slip, setSlip] = useState<PayrollRecord | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [position, setPosition] = useState('');
+  const [department, setDepartment] = useState('Operasional');
+  const [joinDate, setJoinDate] = useState(todayISO());
+  const [status, setStatus] = useState<Employee['status']>('aktif');
+  const [baseSalary, setBaseSalary] = useState('3000000');
+  const [allowance, setAllowance] = useState('0');
+  const [bonus, setBonus] = useState('0');
+  const [overtimePay, setOvertimePay] = useState('0');
+  const [deduction, setDeduction] = useState('0');
+  const [pendingFace, setPendingFace] = useState<PendingFaceSample | null>(null);
+  const [faceConsent, setFaceConsent] = useState(false);
+
+  const isAdmin = user.role === 'super_admin' || user.role === 'admin';
+  const editingSamples = editing ? faceSamples.filter((s) => s.employeeId === editing.id) : [];
+
+  const openNew = () => {
+    setEditing(null);
+    setModalTab('info');
+    setName(''); setPhone(''); setAddress(''); setPosition(''); setDepartment('Operasional');
+    setJoinDate(todayISO()); setStatus('aktif'); setBaseSalary('3000000');
+    setAllowance('0'); setBonus('0'); setOvertimePay('0'); setDeduction('0');
+    setPendingFace(null); setFaceConsent(false);
+    setModalOpen(true);
+  };
+
+  const openEdit = (e: Employee, openFaceTab = false) => {
+    setEditing(e);
+    setModalTab(openFaceTab ? 'face' : 'info');
+    setName(e.name); setPhone(e.phone); setAddress(e.address || '');
+    setPosition(e.position); setDepartment(e.department); setJoinDate(e.joinDate || todayISO());
+    setStatus(e.status); setBaseSalary(String(e.baseSalary));
+    setAllowance(String(e.allowance || 0)); setBonus(String(e.bonus || 0));
+    setOvertimePay(String(e.overtimePay || 0)); setDeduction(String(e.deduction || 0));
+    setPendingFace(null); setFaceConsent(Boolean(e.faceConsent));
+    setModalOpen(true);
+  };
+
+  const handleDeleteFaceSample = async (sample: FaceSample) => {
+    if (!isAdmin || !editing) return;
+    try {
+      await removeRecord('faceSamples', sample.id);
+      const remainingCount = faceSamples.filter(
+        (s) => s.employeeId === editing.id && s.id !== sample.id
+      ).length;
+      if (remainingCount === 0) {
+        await updateRecord('employees', editing.id, { faceRegistered: false });
+      }
+      await writeAuditLog(user, 'DELETE_FACE_SAMPLE', 'karyawan', `Hapus sampel wajah ${editing.name}`, sample.id);
+      await onReload();
+      notify('success', 'Sampel wajah berhasil dihapus.');
+    } catch {
+      notify('error', 'Gagal menghapus sampel wajah.');
+    }
+  };
+
+  const saveFaceSampleForEmployee = async (
+    empId: string,
+    empName: string,
+    existingCount: number,
+    sample: PendingFaceSample
+  ) => {
+    const sampleId = safeId('face');
+    await createRecord(
+      'faceSamples',
+      sampleId,
+      {
+        employeeId: empId,
+        employeeName: empName.slice(0, 120),
+        sampleIndex: Math.min(10, existingCount + 1),
+        imageData: sample.imageData.slice(0, 215000),
+        descriptorNote: (sample.inspect.descriptorNote || '').slice(0, 300),
+        consentAt: new Date().toISOString(),
+        registeredBy: user.uid,
+      },
+      false
+    );
+    await writeAuditLog(
+      user,
+      'REGISTER_FACE',
+      'karyawan',
+      `Registrasi deteksi wajah AI ${empName} (${sample.inspect.qualityScore}%)`,
+      sampleId
+    );
+  };
+
+  const handleSave = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (!name.trim() || !position.trim()) {
+      setModalTab('info');
+      notify('error', 'Lengkapi nama lengkap dan jabatan karyawan terlebih dahulu.');
+      return;
+    }
+    if (pendingFace && !faceConsent) {
+      setModalTab('face');
+      notify('error', 'Centang persetujuan biometrik untuk menyimpan sampel deteksi wajah AI.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const willRegisterFace = Boolean(pendingFace && faceConsent);
+      const data = {
+        name: name.trim(),
+        phone: phone.trim() || '-',
+        address: address.trim(),
+        position: position.trim(),
+        department: department.trim(),
+        joinDate,
+        status,
+        baseSalary: Math.max(0, Number(baseSalary) || 0),
+        allowance: Math.max(0, Number(allowance) || 0),
+        bonus: Math.max(0, Number(bonus) || 0),
+        overtimePay: Math.max(0, Number(overtimePay) || 0),
+        deduction: Math.max(0, Number(deduction) || 0),
+      };
+      if (editing) {
+        const updatePayload: Record<string, unknown> = { ...data };
+        if (willRegisterFace) {
+          updatePayload.faceRegistered = true;
+          updatePayload.faceConsent = true;
+        }
+        await updateRecord('employees', editing.id, updatePayload);
+        if (willRegisterFace && pendingFace) {
+          await saveFaceSampleForEmployee(
+            editing.id,
+            data.name,
+            editingSamples.length,
+            pendingFace
+          );
+        }
+        await writeAuditLog(user, 'UPDATE_EMPLOYEE', 'karyawan', `Ubah data ${data.name}`, editing.id);
+        notify(
+          'success',
+          willRegisterFace
+            ? `Data ${data.name} & deteksi wajah AI berhasil diperbarui.`
+            : 'Data karyawan diperbarui.'
+        );
+      } else {
+        const id = safeId('emp');
+        await createRecord('employees', id, {
+          employeeNo: `EMP-${String(employees.length + 1).padStart(3, '0')}`,
+          ...data,
+          faceRegistered: willRegisterFace,
+          faceConsent: willRegisterFace,
+          createdBy: user.uid,
+        });
+        if (willRegisterFace && pendingFace) {
+          await saveFaceSampleForEmployee(id, data.name, 0, pendingFace);
+        }
+        await writeAuditLog(user, 'CREATE_EMPLOYEE', 'karyawan', `Tambah karyawan ${data.name}`, id);
+        notify(
+          'success',
+          willRegisterFace
+            ? `Karyawan ${data.name} & sampel deteksi wajah AI berhasil disimpan.`
+            : 'Karyawan baru ditambahkan.'
+        );
+      }
+      setPendingFace(null);
+      setModalOpen(false);
+      await onReload();
+    } catch {
+      notify('error', 'Gagal menyimpan data karyawan.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePaySalary = async (emp: Employee) => {
+    if (!isAdmin) return;
+    const netPay = Math.max(
+      0,
+      emp.baseSalary + (emp.allowance || 0) + (emp.bonus || 0) + (emp.overtimePay || 0) - (emp.deduction || 0)
+    );
+    const payrollNo = genDocNo('SLP');
+    const id = safeId('pay');
+    try {
+      const record: Omit<PayrollRecord, 'id' | 'createdAt'> = {
+        payrollNo,
+        employeeId: emp.id,
+        employeeName: emp.name,
+        period: currentMonthISO(),
+        baseSalary: emp.baseSalary,
+        allowance: emp.allowance || 0,
+        bonus: emp.bonus || 0,
+        overtime: emp.overtimePay || 0,
+        deduction: emp.deduction || 0,
+        netPay,
+        paidDate: todayISO(),
+        status: 'paid',
+        createdBy: user.uid,
+      };
+      await createRecord('payroll', id, record, false);
+      if (accounts[0] && netPay > 0) {
+        await recordCashTransaction(
+          {
+            txNumber: genDocNo('EX'),
+            type: 'expense',
+            category: 'Gaji karyawan',
+            unit: 'gaji',
+            amount: netPay,
+            accountId: accounts[0].id,
+            paymentMethod: 'Transfer Bank',
+            partyName: emp.name,
+            description: `Gaji periode ${currentMonthISO()} (${payrollNo})`,
+            refNumber: payrollNo,
+            status: 'approved',
+            approvedBy: user.uid,
+            txDate: todayISO(),
+          },
+          user
+        );
+      }
+      setSlip({ id, ...record });
+      await onReload();
+      notify('success', `Slip gaji ${emp.name} dibuat & tercatat di pengeluaran.`);
+    } catch {
+      notify('error', 'Gagal membuat slip gaji.');
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="Karyawan & Penggajian"
+        subtitle="Data pegawai, komponen gaji, slip gaji cetak, dan riwayat pembayaran"
+        actions={
+          isAdmin && (
+            <button type="button" onClick={openNew} className={btnPrimary}>
+              <Plus className="w-4 h-4" />
+              Tambah Karyawan
+            </button>
+          )
+        }
+      />
+
+      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg w-fit mb-4">
+        <button type="button" onClick={() => setTab('list')} className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${tab === 'list' ? 'bg-white dark:bg-slate-900' : 'text-slate-500'}`}>
+          Data Karyawan ({employees.length})
+        </button>
+        <button type="button" onClick={() => setTab('payroll')} className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${tab === 'payroll' ? 'bg-white dark:bg-slate-900' : 'text-slate-500'}`}>
+          Riwayat Slip Gaji ({payrolls.length})
+        </button>
+      </div>
+
+      {tab === 'list' ? (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-xs text-slate-500">
+                  <th className="py-3 px-4 font-medium">ID · Nama</th>
+                  <th className="py-3 px-4 font-medium">Jabatan · Bagian</th>
+                  <th className="py-3 px-4 font-medium">Status</th>
+                  <th className="py-3 px-4 font-medium">Biometrik</th>
+                  <th className="py-3 px-4 font-medium text-right">Take Home Pay</th>
+                  <th className="py-3 px-4 font-medium text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {employees.length === 0 ? (
+                  <tr><td colSpan={6} className="py-10 text-center text-xs text-slate-400">Belum ada data karyawan.</td></tr>
+                ) : (
+                  employees.map((e) => {
+                    const net = e.baseSalary + (e.allowance || 0) + (e.bonus || 0) + (e.overtimePay || 0) - (e.deduction || 0);
+                    const empSamples = faceSamples.filter((s) => s.employeeId === e.id);
+                    const thumb = empSamples[0]?.imageData;
+                    return (
+                      <tr key={e.id}>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2.5">
+                            {thumb ? (
+                              <img
+                                src={thumb}
+                                alt={e.name}
+                                referrerPolicy="no-referrer"
+                                className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-[11px] font-semibold text-slate-500 shrink-0">
+                                {e.name.charAt(0).toUpperCase()}
+                              </div>
+                            )}
+                            <div>
+                              <p className="text-xs font-semibold">{e.name}</p>
+                              <p className="font-mono-num text-[11px] text-slate-500">{e.employeeNo} · {e.phone}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">{e.position} · {e.department}</td>
+                        <td className="py-3 px-4"><StatusText label={e.status} tone={statusTone(e.status)} /></td>
+                        <td className="py-3 px-4">
+                          <StatusText
+                            label={
+                              e.faceRegistered || empSamples.length > 0
+                                ? `Terdaftar (${empSamples.length})`
+                                : 'Belum'
+                            }
+                            tone={e.faceRegistered || empSamples.length > 0 ? 'success' : 'neutral'}
+                          />
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono-num text-xs font-semibold">{formatRp(net)}</td>
+                        <td className="py-3 px-4 text-right">
+                          {isAdmin && (
+                            <div className="inline-flex gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEdit(e, true)}
+                                title="Deteksi Wajah AI"
+                                className="p-1.5 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded cursor-pointer"
+                              >
+                                <Camera className="w-3.5 h-3.5" />
+                              </button>
+                              <button type="button" onClick={() => handlePaySalary(e)} title="Buat & Bayar Slip Gaji" className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"><FileText className="w-3.5 h-3.5" /></button>
+                              <button type="button" onClick={() => openEdit(e, false)} title="Edit" className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"><Edit3 className="w-3.5 h-3.5" /></button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-xs text-slate-500">
+                <th className="py-3 px-4 font-medium">No. Slip · Periode</th>
+                <th className="py-3 px-4 font-medium">Karyawan</th>
+                <th className="py-3 px-4 font-medium">Tgl Bayar</th>
+                <th className="py-3 px-4 font-medium text-right">Gaji Bersih</th>
+                <th className="py-3 px-4 font-medium text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {payrolls.length === 0 ? (
+                <tr><td colSpan={5} className="py-10 text-center text-xs text-slate-400">Belum ada slip gaji.</td></tr>
+              ) : (
+                payrolls.map((p) => (
+                  <tr key={p.id}>
+                    <td className="py-3 px-4 font-mono-num text-xs">{p.payrollNo} · {p.period}</td>
+                    <td className="py-3 px-4 text-xs font-medium">{p.employeeName}</td>
+                    <td className="py-3 px-4 text-xs text-slate-500">{formatDateID(p.paidDate)}</td>
+                    <td className="py-3 px-4 text-right font-mono-num text-xs font-semibold">{formatRp(p.netPay)}</td>
+                    <td className="py-3 px-4 text-right">
+                      <button type="button" onClick={() => setSlip(p)} className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"><Printer className="w-3.5 h-3.5" /></button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Modal open={modalOpen} title={editing ? `Edit Karyawan · ${editing.name}` : 'Tambah Karyawan Baru'} onClose={() => setModalOpen(false)} wide>
+        <form onSubmit={handleSave} className="space-y-4">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg w-fit">
+            <button
+              type="button"
+              onClick={() => setModalTab('info')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                modalTab === 'info'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Data &amp; Gaji
+            </button>
+            <button
+              type="button"
+              onClick={() => setModalTab('face')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                modalTab === 'face'
+                  ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Deteksi Wajah AI
+              {(editingSamples.length > 0 || pendingFace) && (
+                <span className="font-mono-num text-[11px] text-emerald-700 dark:text-emerald-400">
+                  ({editingSamples.length + (pendingFace ? 1 : 0)})
+                </span>
+              )}
+            </button>
+          </div>
+
+          {modalTab === 'info' ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Field label="Nama Lengkap" required><input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} required /></Field>
+                <Field label="No. WhatsApp" required><input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} required /></Field>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <Field label="Jabatan" required><input value={position} onChange={(e) => setPosition(e.target.value)} className={inputCls} required /></Field>
+                <Field label="Bagian Kerja" required><input value={department} onChange={(e) => setDepartment(e.target.value)} className={inputCls} required /></Field>
+                <Field label="Status">
+                  <select value={status} onChange={(e) => setStatus(e.target.value as Employee['status'])} className={inputCls}>
+                    <option value="aktif">Aktif</option>
+                    <option value="cuti">Cuti</option>
+                    <option value="nonaktif">Nonaktif</option>
+                  </select>
+                </Field>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <Field label="Gaji Pokok"><input type="number" min={0} value={baseSalary} onChange={(e) => setBaseSalary(e.target.value)} className={inputCls} /></Field>
+                <Field label="Tunjangan"><input type="number" min={0} value={allowance} onChange={(e) => setAllowance(e.target.value)} className={inputCls} /></Field>
+                <Field label="Bonus"><input type="number" min={0} value={bonus} onChange={(e) => setBonus(e.target.value)} className={inputCls} /></Field>
+                <Field label="Lembur"><input type="number" min={0} value={overtimePay} onChange={(e) => setOvertimePay(e.target.value)} className={inputCls} /></Field>
+                <Field label="Potongan"><input type="number" min={0} value={deduction} onChange={(e) => setDeduction(e.target.value)} className={inputCls} /></Field>
+              </div>
+              <Field label="Alamat"><input value={address} onChange={(e) => setAddress(e.target.value)} className={inputCls} /></Field>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40">
+                <div className="flex items-center gap-2.5">
+                  <Camera className="w-4 h-4 text-blue-600 shrink-0" />
+                  <div className="text-xs">
+                    <p className="font-medium text-slate-900 dark:text-slate-100">Deteksi Wajah AI (Absensi Biometrik)</p>
+                    <p className="text-[11px] text-slate-500">
+                      {pendingFace
+                        ? 'Foto wajah baru siap disimpan bersama data karyawan.'
+                        : editingSamples.length > 0
+                          ? `${editingSamples.length} sampel wajah tersimpan.`
+                          : 'Belum ada sampel wajah terdaftar.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalTab('face')}
+                  className={btnSecondary}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {editingSamples.length > 0 || pendingFace ? 'Kelola Wajah AI' : 'Daftarkan Wajah AI'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <EmployeeFaceCapture
+              employeeName={name}
+              existingSamples={editingSamples}
+              pendingSample={pendingFace}
+              onPendingChange={setPendingFace}
+              consentChecked={faceConsent}
+              onConsentChange={setFaceConsent}
+              onDeleteExisting={editing ? handleDeleteFaceSample : undefined}
+              disabled={saving}
+            />
+          )}
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <button type="button" onClick={() => setModalOpen(false)} className={btnSecondary}>Batal</button>
+            <button type="submit" disabled={saving} className={btnPrimary}>
+              {saving ? 'Menyimpan...' : pendingFace ? 'Simpan Karyawan & Wajah AI' : 'Simpan'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={Boolean(slip)} title="Slip Gaji Karyawan" onClose={() => setSlip(null)}>
+        {slip && (
+          <div className="space-y-4">
+            <div className="print-container border border-slate-200 dark:border-slate-700 rounded-lg p-5 text-xs space-y-2.5">
+              <div className="border-b border-slate-200 pb-3">
+                <h4 className="font-display font-bold text-base">{settings.businessName}</h4>
+                <p className="text-slate-500">Slip Gaji · {slip.payrollNo} · Periode {slip.period}</p>
+              </div>
+              <p className="font-semibold text-sm">{slip.employeeName}</p>
+              <div className="space-y-1 font-mono-num border-t border-b border-slate-200 py-2.5">
+                <div className="flex justify-between"><span>Gaji Pokok</span><span>{formatRp(slip.baseSalary)}</span></div>
+                <div className="flex justify-between"><span>Tunjangan</span><span>{formatRp(slip.allowance)}</span></div>
+                <div className="flex justify-between"><span>Bonus</span><span>{formatRp(slip.bonus)}</span></div>
+                <div className="flex justify-between"><span>Lembur</span><span>{formatRp(slip.overtime)}</span></div>
+                <div className="flex justify-between text-rose-600"><span>Potongan</span><span>-{formatRp(slip.deduction)}</span></div>
+              </div>
+              <div className="flex justify-between font-mono-num font-bold text-sm">
+                <span>Total Diterima</span><span>{formatRp(slip.netPay)}</span>
+              </div>
+            </div>
+            <div className="flex justify-end no-print">
+              <button type="button" onClick={() => window.print()} className={btnPrimary}><Printer className="w-4 h-4" /> Cetak Slip</button>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}

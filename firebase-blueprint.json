@@ -1,0 +1,553 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Pengguna sistem dengan peran dan status aktif untuk kontrol akses berbasis peran.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "position": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "kasir", "operator", "teknisi", "fotografer", "karyawan", "viewer"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "active", "createdAt", "updatedAt"]
+    },
+    "CompanySetting": {
+      "title": "CompanySetting",
+      "description": "Konfigurasi identitas usaha, pajak, penomoran otomatis, template WhatsApp, dan absensi.",
+      "type": "object",
+      "properties": {
+        "businessName": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 300 },
+        "whatsapp": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 160 },
+        "bankInfo": { "type": "string", "maxLength": 300 },
+        "taxPercent": { "type": "number" },
+        "invoicePrefix": { "type": "string", "maxLength": 16 },
+        "printPrefix": { "type": "string", "maxLength": 16 },
+        "servicePrefix": { "type": "string", "maxLength": 16 },
+        "bookingPrefix": { "type": "string", "maxLength": 16 },
+        "receiptFooter": { "type": "string", "maxLength": 300 },
+        "workStart": { "type": "string", "maxLength": 8 },
+        "workEnd": { "type": "string", "maxLength": 8 },
+        "lateToleranceMin": { "type": "number" },
+        "geofenceEnabled": { "type": "boolean" },
+        "officeLat": { "type": "number" },
+        "officeLng": { "type": "number" },
+        "officeRadiusMeters": { "type": "number" },
+        "waTemplates": { "type": "object" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessName", "taxPercent", "workStart", "workEnd", "lateToleranceMin", "updatedAt"]
+    },
+    "CashAccount": {
+      "title": "CashAccount",
+      "description": "Akun kas utama, kas kecil, dan rekening bank perusahaan.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "type": { "type": "string", "enum": ["cash", "petty_cash", "bank"] },
+        "accountNumber": { "type": "string", "maxLength": 64 },
+        "balance": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "type", "balance", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Buku besar pemasukan, pengeluaran, dan transfer antar kas (tidak dapat dihapus permanen).",
+      "type": "object",
+      "properties": {
+        "txNumber": { "type": "string", "maxLength": 48 },
+        "type": { "type": "string", "enum": ["income", "expense", "transfer"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "enum": ["percetakan", "penjualan", "servis", "fotografi", "operasional", "gaji", "lainnya"] },
+        "amount": { "type": "number" },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "toAccountId": { "type": "string", "maxLength": 128 },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "partyName": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "refNumber": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["approved", "pending", "void"] },
+        "attachmentId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "txDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txNumber", "type", "category", "unit", "amount", "accountId", "paymentMethod", "partyName", "status", "createdBy", "txDate", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Barang dagangan dan bahan stok inventaris toko.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "maxLength": 48 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 64 },
+        "unit": { "type": "string", "maxLength": 24 },
+        "costPrice": { "type": "number" },
+        "sellPrice": { "type": "number" },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "imageUrl": { "type": "string", "maxLength": 200000 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "name", "category", "costPrice", "sellPrice", "stock", "minStock", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Riwayat pergerakan stok masuk, keluar, atau penyesuaian.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 140 },
+        "type": { "type": "string", "enum": ["in", "out", "adjust"] },
+        "qty": { "type": "number" },
+        "stockAfter": { "type": "number" },
+        "refNumber": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 240 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productName", "type", "qty", "stockAfter", "createdBy", "createdAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Database pelanggan lintas unit usaha beserta saldo piutang.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 300 },
+        "totalSpent": { "type": "number" },
+        "receivable": { "type": "number" },
+        "waConsent": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "totalSpent", "receivable", "waConsent", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Database supplier bahan percetakan, barang dagangan, dan sparepart.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 300 },
+        "totalPurchased": { "type": "number" },
+        "payable": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "totalPurchased", "payable", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Transaksi penjualan Point of Sale (POS).",
+      "type": "object",
+      "properties": {
+        "invoiceNo": { "type": "string", "maxLength": 48 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "tax": { "type": "number" },
+        "total": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remaining": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "paymentStatus": { "type": "string", "enum": ["paid", "partial", "unpaid", "void"] },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "cashierUid": { "type": "string", "maxLength": 128 },
+        "cashierName": { "type": "string", "maxLength": 120 },
+        "saleDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNo", "customerName", "items", "subtotal", "discount", "tax", "total", "paidAmount", "remaining", "paymentMethod", "paymentStatus", "cashierUid", "saleDate", "createdAt", "updatedAt"]
+    },
+    "PrintOrder": {
+      "title": "PrintOrder",
+      "description": "Pesanan jasa percetakan beserta status antrean produksi dan riwayat.",
+      "type": "object",
+      "properties": {
+        "orderNo": { "type": "string", "maxLength": 48 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "serviceType": { "type": "string", "maxLength": 80 },
+        "size": { "type": "string", "maxLength": 64 },
+        "qty": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "total": { "type": "number" },
+        "dp": { "type": "number" },
+        "remaining": { "type": "number" },
+        "deadline": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "maxLength": 48 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "operatorUid": { "type": "string", "maxLength": 128 },
+        "attachmentId": { "type": "string", "maxLength": 128 },
+        "statusHistory": { "type": "array" },
+        "orderDate": { "type": "string", "maxLength": 20 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNo", "customerName", "serviceType", "qty", "unitPrice", "total", "dp", "remaining", "status", "orderDate", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ServiceOrder": {
+      "title": "ServiceOrder",
+      "description": "Tiket penerimaan dan perbaikan jasa servis komputer/printer/elektronik.",
+      "type": "object",
+      "properties": {
+        "serviceNo": { "type": "string", "maxLength": 48 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "deviceType": { "type": "string", "maxLength": 48 },
+        "brand": { "type": "string", "maxLength": 64 },
+        "model": { "type": "string", "maxLength": 80 },
+        "serialNo": { "type": "string", "maxLength": 80 },
+        "complaint": { "type": "string", "maxLength": 400 },
+        "condition": { "type": "string", "maxLength": 240 },
+        "accessories": { "type": "string", "maxLength": 240 },
+        "technicianUid": { "type": "string", "maxLength": 128 },
+        "technicianName": { "type": "string", "maxLength": 120 },
+        "diagnosis": { "type": "string", "maxLength": 400 },
+        "damage": { "type": "string", "maxLength": 300 },
+        "partsList": { "type": "array" },
+        "partsCost": { "type": "number" },
+        "laborCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "dp": { "type": "number" },
+        "remaining": { "type": "number" },
+        "estimateDone": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "maxLength": 48 },
+        "attachmentId": { "type": "string", "maxLength": 128 },
+        "statusHistory": { "type": "array" },
+        "receivedDate": { "type": "string", "maxLength": 20 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["serviceNo", "customerName", "deviceType", "brand", "complaint", "totalCost", "dp", "remaining", "status", "receivedDate", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PhotoBooking": {
+      "title": "PhotoBooking",
+      "description": "Jadwal booking sesi foto studio/luar ruang beserta status editing dan galeri.",
+      "type": "object",
+      "properties": {
+        "bookingNo": { "type": "string", "maxLength": 48 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "sessionType": { "type": "string", "maxLength": 64 },
+        "packageName": { "type": "string", "maxLength": 80 },
+        "shootDate": { "type": "string", "maxLength": 20 },
+        "shootTime": { "type": "string", "maxLength": 10 },
+        "durationMin": { "type": "number" },
+        "studio": { "type": "string", "maxLength": 64 },
+        "location": { "type": "string", "maxLength": 200 },
+        "peopleCount": { "type": "number" },
+        "price": { "type": "number" },
+        "dp": { "type": "number" },
+        "remaining": { "type": "number" },
+        "photographerUid": { "type": "string", "maxLength": 128 },
+        "photographerName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["booked", "confirmed", "shooting", "editing", "ready", "delivered", "cancelled"] },
+        "editingStatus": { "type": "string", "maxLength": 48 },
+        "galleryLink": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingNo", "customerName", "sessionType", "packageName", "shootDate", "shootTime", "studio", "price", "dp", "remaining", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Data kepegawaian, komponen gaji, dan status registrasi wajah.",
+      "type": "object",
+      "properties": {
+        "employeeNo": { "type": "string", "maxLength": 32 },
+        "name": { "type": "string", "maxLength": 120 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 300 },
+        "position": { "type": "string", "maxLength": 80 },
+        "department": { "type": "string", "maxLength": 64 },
+        "joinDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["aktif", "cuti", "nonaktif"] },
+        "baseSalary": { "type": "number" },
+        "allowance": { "type": "number" },
+        "deduction": { "type": "number" },
+        "bonus": { "type": "number" },
+        "overtimePay": { "type": "number" },
+        "faceRegistered": { "type": "boolean" },
+        "faceConsent": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeNo", "name", "phone", "position", "department", "status", "baseSalary", "faceRegistered", "faceConsent", "createdBy", "createdAt", "updatedAt"]
+    },
+    "FaceSample": {
+      "title": "FaceSample",
+      "description": "Sampel biometrik wajah karyawan terkompresi untuk verifikasi AI (akses admin/pemilik).",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "sampleIndex": { "type": "number" },
+        "imageData": { "type": "string", "maxLength": 220000 },
+        "descriptorNote": { "type": "string", "maxLength": 300 },
+        "consentAt": { "type": "string", "maxLength": 40 },
+        "registeredBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "employeeName", "sampleIndex", "imageData", "registeredBy", "createdAt"]
+    },
+    "Attendance": {
+      "title": "Attendance",
+      "description": "Catatan absensi masuk/pulang berbasis verifikasi wajah AI atau manual.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["in", "out"] },
+        "timeLabel": { "type": "string", "maxLength": 16 },
+        "status": { "type": "string", "enum": ["present", "late", "manual_pending", "approved", "rejected"] },
+        "method": { "type": "string", "enum": ["ai_face", "manual"] },
+        "confidence": { "type": "number" },
+        "livenessOk": { "type": "boolean" },
+        "aiSummary": { "type": "string", "maxLength": 300 },
+        "gpsLat": { "type": "number" },
+        "gpsLng": { "type": "number" },
+        "photoData": { "type": "string", "maxLength": 180000 },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "employeeName", "date", "type", "timeLabel", "status", "method", "recordedBy", "createdAt", "updatedAt"]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Pengajuan izin, sakit, dan cuti karyawan.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["izin", "sakit", "cuti"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "employeeName", "userUid", "type", "startDate", "endDate", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "Payroll": {
+      "title": "Payroll",
+      "description": "Riwayat slip dan pembayaran gaji karyawan.",
+      "type": "object",
+      "properties": {
+        "payrollNo": { "type": "string", "maxLength": 48 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "period": { "type": "string", "maxLength": 24 },
+        "baseSalary": { "type": "number" },
+        "allowance": { "type": "number" },
+        "bonus": { "type": "number" },
+        "overtime": { "type": "number" },
+        "deduction": { "type": "number" },
+        "netPay": { "type": "number" },
+        "paidDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["paid", "draft"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["payrollNo", "employeeId", "employeeName", "period", "baseSalary", "netPay", "paidDate", "status", "createdBy", "createdAt"]
+    },
+    "WaLog": {
+      "title": "WaLog",
+      "description": "Riwayat notifikasi dan pesan WhatsApp ke pelanggan.",
+      "type": "object",
+      "properties": {
+        "customerName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "module": { "type": "string", "maxLength": 40 },
+        "refNumber": { "type": "string", "maxLength": 64 },
+        "templateName": { "type": "string", "maxLength": 80 },
+        "message": { "type": "string", "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["queued", "opened", "sent"] },
+        "sentBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerName", "phone", "module", "message", "status", "sentBy", "createdAt"]
+    },
+    "Attachment": {
+      "title": "Attachment",
+      "description": "Bukti pembayaran, nota, foto desain, kondisi servis, dan hasil cetak.",
+      "type": "object",
+      "properties": {
+        "module": { "type": "string", "maxLength": 40 },
+        "refId": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 120 },
+        "mimeType": { "type": "string", "maxLength": 64 },
+        "dataUrl": { "type": "string", "maxLength": 240000 },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["module", "refId", "label", "mimeType", "dataUrl", "uploadedBy", "createdAt"]
+    },
+    "PhotoPackage": {
+      "title": "PhotoPackage",
+      "description": "Jenis paket layanan fotografi beserta harga dan durasi sesi.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "sessionType": { "type": "string", "maxLength": 64 },
+        "durationMin": { "type": "number" },
+        "price": { "type": "number" },
+        "description": { "type": "string", "maxLength": 300 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "sessionType", "durationMin", "price", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Catatan audit aktivitas sistem yang tidak dapat diubah atau dihapus.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorRole": { "type": "string", "maxLength": 32 },
+        "action": { "type": "string", "maxLength": 64 },
+        "module": { "type": "string", "maxLength": 48 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "action", "module", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Profil pengguna dan hak akses RBAC."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CompanySetting" },
+      "description": "Pengaturan identitas usaha dan konfigurasi modul."
+    },
+    "/cashAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/CashAccount" },
+      "description": "Rekening kas utama, kas kecil, dan bank."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Buku besar keuangan pemasukan, pengeluaran, dan transfer."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Katalog produk toko dan stok inventaris."
+    },
+    "/stockMovements/{moveId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Riwayat keluar masuk stok barang."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Data pelanggan lintas layanan."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Data supplier dan saldo hutang usaha."
+    },
+    "/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Transaksi penjualan POS."
+    },
+    "/printOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/PrintOrder" },
+      "description": "Antrean pekerjaan percetakan."
+    },
+    "/serviceOrders/{serviceId}": {
+      "schema": { "$ref": "#/entities/ServiceOrder" },
+      "description": "Tiket jasa servis elektronik dan komputer."
+    },
+    "/photoBookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/PhotoBooking" },
+      "description": "Jadwal booking sesi fotografi."
+    },
+    "/photoPackages/{packageId}": {
+      "schema": { "$ref": "#/entities/PhotoPackage" },
+      "description": "Daftar jenis paket foto beserta harga dan durasi sesi."
+    },
+    "/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Data karyawan dan struktur gaji."
+    },
+    "/faceSamples/{sampleId}": {
+      "schema": { "$ref": "#/entities/FaceSample" },
+      "description": "Sampel foto wajah terkompresi untuk verifikasi AI."
+    },
+    "/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/Attendance" },
+      "description": "Riwayat absensi AI dan manual karyawan."
+    },
+    "/leaveRequests/{leaveId}": {
+      "schema": { "$ref": "#/entities/LeaveRequest" },
+      "description": "Pengajuan izin, sakit, dan cuti."
+    },
+    "/payroll/{payrollId}": {
+      "schema": { "$ref": "#/entities/Payroll" },
+      "description": "Riwayat slip gaji karyawan."
+    },
+    "/waLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WaLog" },
+      "description": "Log pengiriman pesan WhatsApp ke pelanggan."
+    },
+    "/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/Attachment" },
+      "description": "Bukti foto transaksi, desain, dan dokumentasi servis."
+    },
+    "/auditLogs/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Audit log aktivitas sistem yang bersifat append-only."
+    }
+  }
+}

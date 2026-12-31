@@ -1,0 +1,757 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isBootstrappedSuperAdmin() {
+      return isVerified() && request.auth.token.email == 'sardionomistiko36@guru.smk.belajar.id';
+    }
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+    function hasActiveProfile() {
+      return isVerified() && exists(userDocPath()) && get(userDocPath()).data.active == true;
+    }
+    function currentRole() {
+      return get(userDocPath()).data.role;
+    }
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (hasActiveProfile() && currentRole() == 'super_admin');
+    }
+    function isAdmin() {
+      return isSuperAdmin() || (hasActiveProfile() && currentRole() == 'admin');
+    }
+    function isStaff() {
+      return isAdmin() || (hasActiveProfile() && currentRole() in ['kasir', 'operator', 'teknisi', 'fotografer', 'karyawan', 'viewer']);
+    }
+    function canWriteOps() {
+      return isAdmin() || (hasActiveProfile() && currentRole() in ['kasir', 'operator', 'teknisi', 'fotografer', 'karyawan']);
+    }
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || isStr(data[key], maxLen);
+    }
+    function isOptNum(data, key) {
+      return !(key in data) || (data[key] is number);
+    }
+
+    // Entity validators
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'phone', 'position', 'role', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isStr(data.email, 160)
+        && isStr(data.displayName, 120)
+        && isOptStr(data, 'photoUrl', 500)
+        && isOptStr(data, 'phone', 32)
+        && isOptStr(data, 'position', 80)
+        && data.role in ['super_admin', 'admin', 'kasir', 'operator', 'teknisi', 'fotografer', 'karyawan', 'viewer']
+        && data.active is bool;
+    }
+
+    function isValidSetting(data) {
+      return data.keys().hasAll(['businessName', 'taxPercent', 'workStart', 'workEnd', 'lateToleranceMin', 'updatedAt'])
+        && data.keys().hasOnly(['businessName', 'tagline', 'address', 'whatsapp', 'email', 'bankInfo', 'taxPercent', 'invoicePrefix', 'printPrefix', 'servicePrefix', 'bookingPrefix', 'receiptFooter', 'workStart', 'workEnd', 'lateToleranceMin', 'geofenceEnabled', 'officeLat', 'officeLng', 'officeRadiusMeters', 'waTemplates', 'updatedBy', 'updatedAt'])
+        && isStr(data.businessName, 120)
+        && isOptStr(data, 'tagline', 160)
+        && isOptStr(data, 'address', 300)
+        && isOptStr(data, 'whatsapp', 32)
+        && isOptStr(data, 'email', 160)
+        && isOptStr(data, 'bankInfo', 300)
+        && data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100
+        && isOptStr(data, 'invoicePrefix', 16)
+        && isOptStr(data, 'printPrefix', 16)
+        && isOptStr(data, 'servicePrefix', 16)
+        && isOptStr(data, 'bookingPrefix', 16)
+        && isOptStr(data, 'receiptFooter', 300)
+        && isStr(data.workStart, 8)
+        && isStr(data.workEnd, 8)
+        && data.lateToleranceMin is number && data.lateToleranceMin >= 0 && data.lateToleranceMin <= 180
+        && (!( 'geofenceEnabled' in data) || data.geofenceEnabled is bool)
+        && isOptNum(data, 'officeLat')
+        && isOptNum(data, 'officeLng')
+        && isOptNum(data, 'officeRadiusMeters')
+        && (!( 'waTemplates' in data) || data.waTemplates is map)
+        && isOptStr(data, 'updatedBy', 128);
+    }
+
+    function isValidCashAccount(data) {
+      return data.keys().hasAll(['name', 'type', 'balance', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'type', 'accountNumber', 'balance', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && isStr(data.name, 100)
+        && data.type in ['cash', 'petty_cash', 'bank']
+        && isOptStr(data, 'accountNumber', 64)
+        && data.balance is number
+        && data.active is bool
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['txNumber', 'type', 'category', 'unit', 'amount', 'accountId', 'paymentMethod', 'partyName', 'status', 'createdBy', 'txDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['txNumber', 'type', 'category', 'unit', 'amount', 'accountId', 'toAccountId', 'paymentMethod', 'partyName', 'description', 'refNumber', 'status', 'attachmentId', 'createdBy', 'approvedBy', 'txDate', 'createdAt', 'updatedAt'])
+        && isStr(data.txNumber, 48)
+        && data.type in ['income', 'expense', 'transfer']
+        && isStr(data.category, 80)
+        && data.unit in ['percetakan', 'penjualan', 'servis', 'fotografi', 'operasional', 'gaji', 'lainnya']
+        && data.amount is number && data.amount >= 0
+        && isStr(data.accountId, 128)
+        && isOptStr(data, 'toAccountId', 128)
+        && isStr(data.paymentMethod, 40)
+        && isStr(data.partyName, 120)
+        && isOptStr(data, 'description', 400)
+        && isOptStr(data, 'refNumber', 64)
+        && data.status in ['approved', 'pending', 'void']
+        && isOptStr(data, 'attachmentId', 128)
+        && isStr(data.createdBy, 128)
+        && isOptStr(data, 'approvedBy', 128)
+        && isStr(data.txDate, 20);
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['sku', 'name', 'category', 'costPrice', 'sellPrice', 'stock', 'minStock', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['sku', 'barcode', 'name', 'category', 'unit', 'costPrice', 'sellPrice', 'stock', 'minStock', 'supplierId', 'imageUrl', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && isStr(data.sku, 48)
+        && isOptStr(data, 'barcode', 64)
+        && isStr(data.name, 140)
+        && isStr(data.category, 64)
+        && isOptStr(data, 'unit', 24)
+        && data.costPrice is number && data.costPrice >= 0
+        && data.sellPrice is number && data.sellPrice >= 0
+        && data.stock is number && data.stock >= 0
+        && data.minStock is number && data.minStock >= 0
+        && isOptStr(data, 'supplierId', 128)
+        && isOptStr(data, 'imageUrl', 200000)
+        && data.active is bool
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidStockMovement(data) {
+      return data.keys().hasAll(['productId', 'productName', 'type', 'qty', 'stockAfter', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['productId', 'productName', 'type', 'qty', 'stockAfter', 'refNumber', 'note', 'createdBy', 'createdAt'])
+        && isStr(data.productId, 128)
+        && isStr(data.productName, 140)
+        && data.type in ['in', 'out', 'adjust']
+        && data.qty is number
+        && data.stockAfter is number
+        && isOptStr(data, 'refNumber', 64)
+        && isOptStr(data, 'note', 240)
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['name', 'phone', 'totalSpent', 'receivable', 'waConsent', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'phone', 'address', 'totalSpent', 'receivable', 'waConsent', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isStr(data.name, 120)
+        && isStr(data.phone, 32)
+        && isOptStr(data, 'address', 300)
+        && data.totalSpent is number && data.totalSpent >= 0
+        && data.receivable is number && data.receivable >= 0
+        && data.waConsent is bool
+        && isOptStr(data, 'notes', 300)
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['name', 'phone', 'totalPurchased', 'payable', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'phone', 'address', 'totalPurchased', 'payable', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isStr(data.name, 120)
+        && isStr(data.phone, 32)
+        && isOptStr(data, 'address', 300)
+        && data.totalPurchased is number && data.totalPurchased >= 0
+        && data.payable is number && data.payable >= 0
+        && isOptStr(data, 'notes', 300)
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidSale(data) {
+      return data.keys().hasAll(['invoiceNo', 'customerName', 'items', 'subtotal', 'discount', 'tax', 'total', 'paidAmount', 'remaining', 'paymentMethod', 'paymentStatus', 'cashierUid', 'saleDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['invoiceNo', 'customerId', 'customerName', 'customerPhone', 'items', 'subtotal', 'discount', 'tax', 'total', 'paidAmount', 'remaining', 'paymentMethod', 'paymentStatus', 'accountId', 'cashierUid', 'cashierName', 'saleDate', 'createdAt', 'updatedAt'])
+        && isStr(data.invoiceNo, 48)
+        && isOptStr(data, 'customerId', 128)
+        && isStr(data.customerName, 120)
+        && isOptStr(data, 'customerPhone', 32)
+        && data.items is list && data.items.size() > 0 && data.items.size() <= 50 && data.items[0] is map
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discount is number && data.discount >= 0
+        && data.tax is number && data.tax >= 0
+        && data.total is number && data.total >= 0
+        && data.paidAmount is number && data.paidAmount >= 0
+        && data.remaining is number && data.remaining >= 0
+        && isStr(data.paymentMethod, 40)
+        && data.paymentStatus in ['paid', 'partial', 'unpaid', 'void']
+        && isOptStr(data, 'accountId', 128)
+        && isStr(data.cashierUid, 128)
+        && isOptStr(data, 'cashierName', 120)
+        && isStr(data.saleDate, 20);
+    }
+
+    function isValidPrintOrder(data) {
+      return data.keys().hasAll(['orderNo', 'customerName', 'serviceType', 'qty', 'unitPrice', 'total', 'dp', 'remaining', 'status', 'orderDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderNo', 'customerId', 'customerName', 'customerPhone', 'serviceType', 'size', 'qty', 'unitPrice', 'total', 'dp', 'remaining', 'deadline', 'status', 'notes', 'operatorUid', 'attachmentId', 'statusHistory', 'orderDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && isStr(data.orderNo, 48)
+        && isOptStr(data, 'customerId', 128)
+        && isStr(data.customerName, 120)
+        && isOptStr(data, 'customerPhone', 32)
+        && isStr(data.serviceType, 80)
+        && isOptStr(data, 'size', 64)
+        && data.qty is number && data.qty > 0
+        && data.unitPrice is number && data.unitPrice >= 0
+        && data.total is number && data.total >= 0
+        && data.dp is number && data.dp >= 0
+        && data.remaining is number && data.remaining >= 0
+        && isOptStr(data, 'deadline', 20)
+        && isStr(data.status, 48)
+        && isOptStr(data, 'notes', 400)
+        && isOptStr(data, 'operatorUid', 128)
+        && isOptStr(data, 'attachmentId', 128)
+        && (!( 'statusHistory' in data) || (data.statusHistory is list && data.statusHistory.size() <= 25 && (data.statusHistory.size() == 0 || data.statusHistory[0] is map)))
+        && isStr(data.orderDate, 20)
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidServiceOrder(data) {
+      return data.keys().hasAll(['serviceNo', 'customerName', 'deviceType', 'brand', 'complaint', 'totalCost', 'dp', 'remaining', 'status', 'receivedDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['serviceNo', 'customerId', 'customerName', 'customerPhone', 'deviceType', 'brand', 'model', 'serialNo', 'complaint', 'condition', 'accessories', 'technicianUid', 'technicianName', 'diagnosis', 'damage', 'partsList', 'partsCost', 'laborCost', 'totalCost', 'dp', 'remaining', 'estimateDone', 'status', 'attachmentId', 'statusHistory', 'receivedDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && isStr(data.serviceNo, 48)
+        && isOptStr(data, 'customerId', 128)
+        && isStr(data.customerName, 120)
+        && isOptStr(data, 'customerPhone', 32)
+        && isStr(data.deviceType, 48)
+        && isStr(data.brand, 64)
+        && isOptStr(data, 'model', 80)
+        && isOptStr(data, 'serialNo', 80)
+        && isStr(data.complaint, 400)
+        && isOptStr(data, 'condition', 240)
+        && isOptStr(data, 'accessories', 240)
+        && isOptStr(data, 'technicianUid', 128)
+        && isOptStr(data, 'technicianName', 120)
+        && isOptStr(data, 'diagnosis', 400)
+        && isOptStr(data, 'damage', 300)
+        && (!( 'partsList' in data) || (data.partsList is list && data.partsList.size() <= 25 && (data.partsList.size() == 0 || data.partsList[0] is map)))
+        && isOptNum(data, 'partsCost')
+        && isOptNum(data, 'laborCost')
+        && data.totalCost is number && data.totalCost >= 0
+        && data.dp is number && data.dp >= 0
+        && data.remaining is number && data.remaining >= 0
+        && isOptStr(data, 'estimateDone', 20)
+        && isStr(data.status, 48)
+        && isOptStr(data, 'attachmentId', 128)
+        && (!( 'statusHistory' in data) || (data.statusHistory is list && data.statusHistory.size() <= 25 && (data.statusHistory.size() == 0 || data.statusHistory[0] is map)))
+        && isStr(data.receivedDate, 20)
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidPhotoBooking(data) {
+      return data.keys().hasAll(['bookingNo', 'customerName', 'sessionType', 'packageName', 'shootDate', 'shootTime', 'studio', 'price', 'dp', 'remaining', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['bookingNo', 'customerId', 'customerName', 'customerPhone', 'sessionType', 'packageName', 'shootDate', 'shootTime', 'durationMin', 'studio', 'location', 'peopleCount', 'price', 'dp', 'remaining', 'photographerUid', 'photographerName', 'status', 'editingStatus', 'galleryLink', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isStr(data.bookingNo, 48)
+        && isOptStr(data, 'customerId', 128)
+        && isStr(data.customerName, 120)
+        && isOptStr(data, 'customerPhone', 32)
+        && isStr(data.sessionType, 64)
+        && isStr(data.packageName, 80)
+        && isStr(data.shootDate, 20)
+        && isStr(data.shootTime, 10)
+        && isOptNum(data, 'durationMin')
+        && isStr(data.studio, 64)
+        && isOptStr(data, 'location', 200)
+        && isOptNum(data, 'peopleCount')
+        && data.price is number && data.price >= 0
+        && data.dp is number && data.dp >= 0
+        && data.remaining is number && data.remaining >= 0
+        && isOptStr(data, 'photographerUid', 128)
+        && isOptStr(data, 'photographerName', 120)
+        && data.status in ['booked', 'confirmed', 'shooting', 'editing', 'ready', 'delivered', 'cancelled']
+        && isOptStr(data, 'editingStatus', 48)
+        && isOptStr(data, 'galleryLink', 400)
+        && isOptStr(data, 'notes', 400)
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidPhotoPackage(data) {
+      return data.keys().hasAll(['name', 'sessionType', 'durationMin', 'price', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'sessionType', 'durationMin', 'price', 'description', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && isStr(data.name, 100)
+        && isStr(data.sessionType, 64)
+        && data.durationMin is number && data.durationMin > 0 && data.durationMin <= 1440
+        && data.price is number && data.price >= 0
+        && isOptStr(data, 'description', 300)
+        && data.active is bool
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll(['employeeNo', 'name', 'phone', 'position', 'department', 'status', 'baseSalary', 'faceRegistered', 'faceConsent', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['employeeNo', 'name', 'userUid', 'phone', 'address', 'position', 'department', 'joinDate', 'status', 'baseSalary', 'allowance', 'deduction', 'bonus', 'overtimePay', 'faceRegistered', 'faceConsent', 'createdBy', 'createdAt', 'updatedAt'])
+        && isStr(data.employeeNo, 32)
+        && isStr(data.name, 120)
+        && isOptStr(data, 'userUid', 128)
+        && isStr(data.phone, 32)
+        && isOptStr(data, 'address', 300)
+        && isStr(data.position, 80)
+        && isStr(data.department, 64)
+        && isOptStr(data, 'joinDate', 20)
+        && data.status in ['aktif', 'cuti', 'nonaktif']
+        && data.baseSalary is number && data.baseSalary >= 0
+        && isOptNum(data, 'allowance')
+        && isOptNum(data, 'deduction')
+        && isOptNum(data, 'bonus')
+        && isOptNum(data, 'overtimePay')
+        && data.faceRegistered is bool
+        && data.faceConsent is bool
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidFaceSample(data) {
+      return data.keys().hasAll(['employeeId', 'employeeName', 'sampleIndex', 'imageData', 'registeredBy', 'createdAt'])
+        && data.keys().hasOnly(['employeeId', 'employeeName', 'sampleIndex', 'imageData', 'descriptorNote', 'consentAt', 'registeredBy', 'createdAt'])
+        && isStr(data.employeeId, 128)
+        && isStr(data.employeeName, 120)
+        && data.sampleIndex is number && data.sampleIndex >= 1 && data.sampleIndex <= 10
+        && isStr(data.imageData, 220000)
+        && isOptStr(data, 'descriptorNote', 300)
+        && isOptStr(data, 'consentAt', 40)
+        && isStr(data.registeredBy, 128);
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['employeeId', 'employeeName', 'date', 'type', 'timeLabel', 'status', 'method', 'recordedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['employeeId', 'employeeName', 'date', 'type', 'timeLabel', 'status', 'method', 'confidence', 'livenessOk', 'aiSummary', 'gpsLat', 'gpsLng', 'photoData', 'recordedBy', 'createdAt', 'updatedAt'])
+        && isStr(data.employeeId, 128)
+        && isStr(data.employeeName, 120)
+        && isStr(data.date, 20)
+        && data.type in ['in', 'out']
+        && isStr(data.timeLabel, 16)
+        && data.status in ['present', 'late', 'manual_pending', 'approved', 'rejected']
+        && data.method in ['ai_face', 'manual']
+        && isOptNum(data, 'confidence')
+        && (!( 'livenessOk' in data) || data.livenessOk is bool)
+        && isOptStr(data, 'aiSummary', 300)
+        && isOptNum(data, 'gpsLat')
+        && isOptNum(data, 'gpsLng')
+        && isOptStr(data, 'photoData', 180000)
+        && isStr(data.recordedBy, 128);
+    }
+
+    function isValidLeave(data) {
+      return data.keys().hasAll(['employeeId', 'employeeName', 'userUid', 'type', 'startDate', 'endDate', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['employeeId', 'employeeName', 'userUid', 'type', 'startDate', 'endDate', 'reason', 'status', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && isStr(data.employeeId, 128)
+        && isStr(data.employeeName, 120)
+        && isStr(data.userUid, 128)
+        && data.type in ['izin', 'sakit', 'cuti']
+        && isStr(data.startDate, 20)
+        && isStr(data.endDate, 20)
+        && isStr(data.reason, 400)
+        && data.status in ['pending', 'approved', 'rejected']
+        && isOptStr(data, 'reviewedBy', 128);
+    }
+
+    function isValidPayroll(data) {
+      return data.keys().hasAll(['payrollNo', 'employeeId', 'employeeName', 'period', 'baseSalary', 'netPay', 'paidDate', 'status', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['payrollNo', 'employeeId', 'employeeName', 'period', 'baseSalary', 'allowance', 'bonus', 'overtime', 'deduction', 'netPay', 'paidDate', 'status', 'createdBy', 'createdAt'])
+        && isStr(data.payrollNo, 48)
+        && isStr(data.employeeId, 128)
+        && isStr(data.employeeName, 120)
+        && isStr(data.period, 24)
+        && data.baseSalary is number && data.baseSalary >= 0
+        && isOptNum(data, 'allowance')
+        && isOptNum(data, 'bonus')
+        && isOptNum(data, 'overtime')
+        && isOptNum(data, 'deduction')
+        && data.netPay is number && data.netPay >= 0
+        && isStr(data.paidDate, 20)
+        && data.status in ['paid', 'draft']
+        && isStr(data.createdBy, 128);
+    }
+
+    function isValidWaLog(data) {
+      return data.keys().hasAll(['customerName', 'phone', 'module', 'message', 'status', 'sentBy', 'createdAt'])
+        && data.keys().hasOnly(['customerName', 'phone', 'module', 'refNumber', 'templateName', 'message', 'status', 'sentBy', 'createdAt'])
+        && isStr(data.customerName, 120)
+        && isStr(data.phone, 32)
+        && isStr(data.module, 40)
+        && isOptStr(data, 'refNumber', 64)
+        && isOptStr(data, 'templateName', 80)
+        && isStr(data.message, 1500)
+        && data.status in ['queued', 'opened', 'sent']
+        && isStr(data.sentBy, 128);
+    }
+
+    function isValidAttachment(data) {
+      return data.keys().hasAll(['module', 'refId', 'label', 'mimeType', 'dataUrl', 'uploadedBy', 'createdAt'])
+        && data.keys().hasOnly(['module', 'refId', 'label', 'mimeType', 'dataUrl', 'uploadedBy', 'createdAt'])
+        && isStr(data.module, 40)
+        && isStr(data.refId, 128)
+        && isStr(data.label, 120)
+        && isStr(data.mimeType, 64)
+        && isStr(data.dataUrl, 240000)
+        && isStr(data.uploadedBy, 128);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorEmail', 'actorRole', 'action', 'module', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'actorEmail', 'actorRole', 'action', 'module', 'targetId', 'summary', 'createdAt'])
+        && isStr(data.actorUid, 128)
+        && isStr(data.actorEmail, 160)
+        && isStr(data.actorRole, 32)
+        && isStr(data.action, 64)
+        && isStr(data.module, 48)
+        && isOptStr(data, 'targetId', 128)
+        && isStr(data.summary, 400);
+    }
+
+    // 1. Connectivity test document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // 2. Users (PII isolated to owner or Admin/Super Admin)
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isBootstrappedSuperAdmin()
+          || (incoming().role == 'viewer' && incoming().active == true)
+          || isSuperAdmin()
+        );
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'phone', 'position', 'role', 'active', 'updatedAt']))
+          || (isAdmin() && existing().role != 'super_admin' && incoming().role != 'super_admin' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'phone', 'position', 'role', 'active', 'updatedAt']))
+          || (request.auth.uid == userId && incoming().role == existing().role && incoming().active == existing().active && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'phone', 'position', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // 3. Company settings
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isStaff();
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(settingId) && isValidSetting(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(settingId) && isValidSetting(incoming()) && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'tagline', 'address', 'whatsapp', 'email', 'bankInfo', 'taxPercent', 'invoicePrefix', 'printPrefix', 'servicePrefix', 'bookingPrefix', 'receiptFooter', 'workStart', 'workEnd', 'lateToleranceMin', 'geofenceEnabled', 'officeLat', 'officeLng', 'officeRadiusMeters', 'waTemplates', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 4. Cash accounts
+    match /cashAccounts/{accountId} {
+      allow get: if isValidId(accountId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isAdmin() && isValidId(accountId) && isValidCashAccount(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWriteOps() && isValidId(accountId) && isValidCashAccount(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'accountNumber', 'balance', 'active', 'updatedAt']))
+          || incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    // 5. Financial ledger transactions (never permanently deletable)
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && isStaff();
+      allow list: if isStaff();
+      allow create: if canWriteOps() && isValidId(txId) && isValidTransaction(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(txId) && isValidTransaction(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'description', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 6. Products & inventory
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isAdmin() && isValidId(productId) && isValidProduct(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWriteOps() && isValidId(productId) && isValidProduct(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'barcode', 'name', 'category', 'unit', 'costPrice', 'sellPrice', 'stock', 'minStock', 'supplierId', 'imageUrl', 'active', 'updatedAt']))
+          || incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+        );
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // 7. Stock movements (append-only)
+    match /stockMovements/{moveId} {
+      allow get: if isValidId(moveId) && isStaff();
+      allow list: if isStaff();
+      allow create: if canWriteOps() && isValidId(moveId) && isValidStockMovement(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 8. Customers
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && isStaff();
+      allow list: if isStaff();
+      allow create: if canWriteOps() && isValidId(customerId) && isValidCustomer(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWriteOps() && isValidId(customerId) && isValidCustomer(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'totalSpent', 'receivable', 'waConsent', 'notes', 'updatedAt']))
+          || incoming().diff(existing()).affectedKeys().hasOnly(['totalSpent', 'receivable', 'updatedAt'])
+        );
+      allow delete: if isAdmin() && isValidId(customerId);
+    }
+
+    // 9. Suppliers
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isAdmin() && isValidId(supplierId) && isValidSupplier(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(supplierId) && isValidSupplier(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'totalPurchased', 'payable', 'notes', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(supplierId);
+    }
+
+    // 10. POS Sales
+    match /sales/{saleId} {
+      allow get: if isValidId(saleId) && isStaff();
+      allow list: if isStaff();
+      allow create: if canWriteOps() && isValidId(saleId) && isValidSale(incoming())
+        && incoming().cashierUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(saleId) && isValidSale(incoming())
+        && incoming().cashierUid == existing().cashierUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'remaining', 'paymentStatus', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 11. Print orders
+    match /printOrders/{orderId} {
+      allow get: if isValidId(orderId) && isStaff();
+      allow list: if isStaff();
+      allow create: if canWriteOps() && isValidId(orderId) && isValidPrintOrder(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWriteOps() && isValidId(orderId) && isValidPrintOrder(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['serviceType', 'size', 'qty', 'unitPrice', 'total', 'dp', 'remaining', 'deadline', 'status', 'notes', 'operatorUid', 'attachmentId', 'statusHistory', 'updatedAt']))
+          || (existing().status != 'Dibatalkan' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dp', 'remaining', 'notes', 'operatorUid', 'attachmentId', 'statusHistory', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // 12. Service orders
+    match /serviceOrders/{serviceId} {
+      allow get: if isValidId(serviceId) && isStaff();
+      allow list: if isStaff();
+      allow create: if canWriteOps() && isValidId(serviceId) && isValidServiceOrder(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWriteOps() && isValidId(serviceId) && isValidServiceOrder(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().status != 'Sudah diserahkan')
+        && incoming().diff(existing()).affectedKeys().hasOnly(['technicianUid', 'technicianName', 'diagnosis', 'damage', 'partsList', 'partsCost', 'laborCost', 'totalCost', 'dp', 'remaining', 'estimateDone', 'status', 'attachmentId', 'statusHistory', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(serviceId);
+    }
+
+    // 13. Photo bookings
+    match /photoBookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isStaff();
+      allow list: if isStaff();
+      allow create: if canWriteOps() && isValidId(bookingId) && isValidPhotoBooking(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canWriteOps() && isValidId(bookingId) && isValidPhotoBooking(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().status != 'cancelled')
+        && incoming().diff(existing()).affectedKeys().hasOnly(['shootDate', 'shootTime', 'durationMin', 'studio', 'location', 'peopleCount', 'price', 'dp', 'remaining', 'photographerUid', 'photographerName', 'status', 'editingStatus', 'galleryLink', 'notes', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(bookingId);
+    }
+
+    // 13b. Photo packages
+    match /photoPackages/{packageId} {
+      allow get: if isValidId(packageId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isAdmin() && isValidId(packageId) && isValidPhotoPackage(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(packageId) && isValidPhotoPackage(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sessionType', 'durationMin', 'price', 'description', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(packageId);
+    }
+
+    // 14. Employees
+    match /employees/{employeeId} {
+      allow get: if isValidId(employeeId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isAdmin() && isValidId(employeeId) && isValidEmployee(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(employeeId) && isValidEmployee(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'userUid', 'phone', 'address', 'position', 'department', 'joinDate', 'status', 'baseSalary', 'allowance', 'deduction', 'bonus', 'overtimePay', 'faceRegistered', 'faceConsent', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(employeeId);
+    }
+
+    // 15. Biometric face samples (strictly restricted to admin/staff registration)
+    match /faceSamples/{sampleId} {
+      allow get: if isValidId(sampleId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(sampleId) && isValidFaceSample(incoming())
+        && incoming().registeredBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(sampleId);
+    }
+
+    // 16. Attendance logs
+    match /attendance/{attendanceId} {
+      allow get: if isValidId(attendanceId) && isStaff();
+      allow list: if isStaff();
+      allow create: if canWriteOps() && isValidId(attendanceId) && isValidAttendance(incoming())
+        && incoming().recordedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(attendanceId) && isValidAttendance(incoming())
+        && incoming().recordedBy == existing().recordedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'aiSummary', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 17. Leave requests
+    match /leaveRequests/{leaveId} {
+      allow get: if isValidId(leaveId) && (isAdmin() || (hasActiveProfile() && resource.data.userUid == request.auth.uid));
+      allow list: if isAdmin() || (hasActiveProfile() && resource.data.userUid == request.auth.uid);
+      allow create: if hasActiveProfile() && isValidId(leaveId) && isValidLeave(incoming())
+        && incoming().userUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(leaveId) && isValidLeave(incoming())
+        && incoming().userUid == existing().userUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 18. Payroll
+    match /payroll/{payrollId} {
+      allow get: if isValidId(payrollId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(payrollId) && isValidPayroll(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 19. WhatsApp logs
+    match /waLogs/{logId} {
+      allow get: if isValidId(logId) && isStaff();
+      allow list: if isStaff();
+      allow create: if canWriteOps() && isValidId(logId) && isValidWaLog(incoming())
+        && incoming().sentBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 20. Attachments (compressed photos / proofs)
+    match /attachments/{attachmentId} {
+      allow get: if isValidId(attachmentId) && isStaff();
+      allow list: if isStaff();
+      allow create: if canWriteOps() && isValidId(attachmentId) && isValidAttachment(incoming())
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(attachmentId);
+    }
+
+    // 21. Audit logs (strictly append-only)
+    match /auditLogs/{auditId} {
+      allow get: if isValidId(auditId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if hasActiveProfile() && isValidId(auditId) && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
