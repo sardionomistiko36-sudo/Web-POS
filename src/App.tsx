@@ -28,7 +28,6 @@ import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, BOOTSTRAPPED_SUPER_ADMIN_EMAIL, db, googleProvider } from './lib/firebase.ts';
 import {
-  createRecord,
   listCollection,
   listMyLeaveRequests,
   loadCompanySettings,
@@ -62,7 +61,6 @@ import type {
 import { DEFAULT_WA_TEMPLATES, ROLE_LABELS } from './types.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ToastBanner } from './components/UI.tsx';
-import { LoginPage } from './pages/LoginPage.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { FinancePage } from './pages/FinancePage.tsx';
 import { SalesPosPage } from './pages/SalesPosPage.tsx';
@@ -114,16 +112,24 @@ const INITIAL_SETTINGS: CompanySetting = {
   waTemplates: DEFAULT_WA_TEMPLATES,
 };
 
+const DEFAULT_ADMIN_PROFILE: UserProfile = {
+  id: 'admin_local',
+  uid: 'admin_local',
+  username: 'admin',
+  email: BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+  displayName: 'Administrator Utama',
+  photoUrl: '/src/assets/images/avatar_owner_default_1798735259755.jpg',
+  phone: '',
+  position: 'Pemilik Usaha',
+  role: 'super_admin',
+  active: true,
+};
+
 function WorkspaceApp() {
-  const [authReady, setAuthReady] = useState(false);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [authToken, setAuthToken] = useState('');
-  const [passwordSessionUser, setPasswordSessionUser] = useState<UserProfile | null>(null);
+  const [profile, setProfile] = useState<UserProfile>(DEFAULT_ADMIN_PROFILE);
   const [firebaseLinked, setFirebaseLinked] = useState(false);
   const [linkingGoogle, setLinkingGoogle] = useState(false);
   const authTokenRef = useRef('');
-  const passwordSessionRef = useRef<UserProfile | null>(null);
-  const pendingAdminHashRef = useRef('');
   const [activeTab, setActiveTab] = useState<NavKey>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem('kt_theme') === 'dark');
@@ -271,41 +277,12 @@ function WorkspaceApp() {
             listCollection<PayrollRecord>('payroll', 120).catch(() => []),
             listCollection<AuditLog>('auditLogs', 150).catch(() => []),
           ]);
-          let nextCreds = credList;
-          const pendingHash = pendingAdminHashRef.current;
-          if (pendingHash && auth.currentUser && u.role === 'super_admin') {
-            const adminUname = (u.username || 'admin').toLowerCase();
-            const alreadySaved = credList.some((c) => c.username.toLowerCase() === adminUname);
-            if (!alreadySaved) {
-              try {
-                const payload = {
-                  userId: u.uid || 'user_admin',
-                  username: adminUname,
-                  passwordHash: pendingHash,
-                  displayName: u.displayName || 'Administrator Utama',
-                  email: u.email || '',
-                  phone: u.phone || '',
-                  position: u.position || 'Super Admin',
-                  role: 'super_admin' as const,
-                  active: true,
-                  updatedBy: auth.currentUser.uid,
-                };
-                await createRecord('userCredentials', 'cred_admin', payload);
-                nextCreds = [{ id: 'cred_admin', ...payload }, ...credList];
-                pendingAdminHashRef.current = '';
-              } catch {
-                // Keep pending hash until authorized Google Super Admin links
-              }
-            } else {
-              pendingAdminHashRef.current = '';
-            }
-          }
           setUsers(uList);
-          setCredentials(nextCreds);
+          setCredentials(credList);
           setFaceSamples(fList);
           setPayrolls(payList);
           setAuditLogs(audList);
-          void syncCredentialsToServer(nextCreds);
+          void syncCredentialsToServer(credList);
         }
       } finally {
         setLoadingData(false);
@@ -318,10 +295,7 @@ function WorkspaceApp() {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseLinked(Boolean(fbUser));
       if (!fbUser) {
-        if (!passwordSessionRef.current) {
-          setProfile(null);
-        }
-        setAuthReady(true);
+        setProfile(DEFAULT_ADMIN_PROFILE);
         return;
       }
 
@@ -362,35 +336,14 @@ function WorkspaceApp() {
           await writeAuditLog(fbProfile, 'LOGIN_FIRST', 'auth', 'Pendaftaran akun pertama kali', fbProfile.uid);
         }
 
-        const activeProfile = passwordSessionRef.current || fbProfile;
-        setProfile(activeProfile);
-        setAuthReady(true);
-        await loadAll(activeProfile);
+        setProfile(fbProfile);
+        await loadAll(fbProfile);
       } catch (err) {
         console.error('Auth sync error:', err);
-        setAuthReady(true);
       }
     });
     return unsub;
   }, [loadAll]);
-
-  const handlePasswordLogin = useCallback(
-    (token: string, user: UserProfile, claimedAdminHash?: string) => {
-      authTokenRef.current = token;
-      passwordSessionRef.current = user;
-      if (claimedAdminHash) {
-        pendingAdminHashRef.current = claimedAdminHash;
-      }
-      setAuthToken(token);
-      setPasswordSessionUser(user);
-      setProfile(user);
-      setAuthReady(true);
-      if (auth.currentUser) {
-        void loadAll(user);
-      }
-    },
-    [loadAll]
-  );
 
   const handleLinkGoogle = async () => {
     setLinkingGoogle(true);
@@ -413,30 +366,40 @@ function WorkspaceApp() {
   };
 
   const handleLogout = async () => {
-    const token = authTokenRef.current;
-    if (token) {
-      void fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => undefined);
-    }
-    if (profile && auth.currentUser) {
-      await writeAuditLog(profile, 'LOGOUT', 'auth', 'Keluar dari sistem', profile.uid).catch(() => undefined);
-    }
-    authTokenRef.current = '';
-    passwordSessionRef.current = null;
-    pendingAdminHashRef.current = '';
-    setAuthToken('');
-    setPasswordSessionUser(null);
-    setCredentials([]);
-    setProfile(null);
     if (auth.currentUser) {
+      await writeAuditLog(profile, 'LOGOUT', 'auth', 'Memutuskan koneksi cloud', profile.uid).catch(() => undefined);
       await signOut(auth);
     }
+    authTokenRef.current = '';
+    setAccounts([]);
+    setTransactions([]);
+    setProducts([]);
+    setMovements([]);
+    setCustomers([]);
+    setSuppliers([]);
+    setSales([]);
+    setPrintOrders([]);
+    setServiceOrders([]);
+    setPhotoBookings([]);
+    setPhotoPackages([]);
+    setEmployees([]);
+    setFaceSamples([]);
+    setAttendance([]);
+    setLeaves([]);
+    setPayrolls([]);
+    setWaLogs([]);
+    setUsers([]);
+    setCredentials([]);
+    setAuditLogs([]);
+    setProfile(DEFAULT_ADMIN_PROFILE);
+    notify('success', 'Koneksi akun Google diputuskan.');
   };
 
   const handleSeedDemo = async () => {
-    if (!profile) return;
+    if (!auth.currentUser) {
+      notify('error', 'Hubungkan akun Google terlebih dahulu untuk menyimpan data contoh.');
+      return;
+    }
     try {
       await seedSampleBusinessData(profile);
       await loadAll(profile);
@@ -445,18 +408,6 @@ function WorkspaceApp() {
       notify('error', 'Gagal memuat data contoh.');
     }
   };
-
-  if (!authReady) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-500">
-        Memuat KaryaTerpadu...
-      </div>
-    );
-  }
-
-  if (!profile) {
-    return <LoginPage onPasswordLogin={handlePasswordLogin} />;
-  }
 
   const refresh = () => loadAll(profile);
 
@@ -541,14 +492,26 @@ function WorkspaceApp() {
               {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
               {dark ? 'Terang' : 'Gelap'}
             </button>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Keluar
-            </button>
+            {firebaseLinked ? (
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Putuskan
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleLinkGoogle()}
+                disabled={linkingGoogle}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/60 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 disabled:opacity-60 cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                Hubungkan
+              </button>
+            )}
           </div>
         </div>
       </aside>
@@ -578,12 +541,12 @@ function WorkspaceApp() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
-          {!firebaseLinked && (authToken || passwordSessionUser) && (
+          {!firebaseLinked && (
             <div className="mb-5 p-3.5 rounded-lg border border-amber-200 dark:border-amber-900/70 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-3 no-print">
               <div className="flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
                 <Link2 className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-400" />
                 <span>
-                  Anda masuk dengan username &amp; password. Hubungkan akun Google agar data cloud
+                  Database cloud belum terhubung. Hubungkan akun Google agar seluruh data usaha
                   dapat dibaca dan disimpan secara langsung.
                 </span>
               </div>
