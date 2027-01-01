@@ -27,6 +27,7 @@ import {
   compressImageFile,
   exportToCsv,
   formatDateID,
+  haversineDistanceMeters,
   isTimeLate,
   nowTimeLabel,
   safeId,
@@ -147,6 +148,21 @@ export function AiAttendancePage({
   const isAdmin = user.role === 'super_admin' || user.role === 'admin';
   const canWrite = user.role !== 'viewer';
   const isAutoMode = tab === 'clock' && selectedEmpId === AUTO_DETECT_ID;
+
+  const officeRadius = Math.max(10, Number(settings.officeRadiusMeters) || 150);
+  const officeLat = typeof settings.officeLat === 'number' ? settings.officeLat : 0;
+  const officeLng = typeof settings.officeLng === 'number' ? settings.officeLng : 0;
+  const geofenceActive = Boolean(
+    settings.geofenceEnabled &&
+      Number.isFinite(officeLat) &&
+      Number.isFinite(officeLng) &&
+      (officeLat !== 0 || officeLng !== 0)
+  );
+  const distanceMeters =
+    geofenceActive && gps
+      ? Math.round(haversineDistanceMeters(gps.lat, gps.lng, officeLat, officeLng))
+      : null;
+  const insideGeofence = !geofenceActive || (distanceMeters !== null && distanceMeters <= officeRadius);
 
   const empMap = useMemo(() => new Map(employees.map((e) => [e.id, e])), [employees]);
 
@@ -319,7 +335,21 @@ export function AiAttendancePage({
     livenessOk: boolean;
     summary: string;
     frameData: string;
-  }): Promise<{ status: AttendanceRecord['status']; timeLabel: string; safePhoto: string }> => {
+  }): Promise<{ status: AttendanceRecord['status']; timeLabel: string; safePhoto: string } | null> => {
+    if (geofenceActive) {
+      if (!gps) {
+        notify('error', 'Geofence aktif: klik Ambil GPS terlebih dahulu untuk verifikasi lokasi absensi.');
+        return null;
+      }
+      if (distanceMeters === null || distanceMeters > officeRadius) {
+        notify(
+          'error',
+          `Di luar radius absensi (${distanceMeters ?? '-'}m / maks. ${officeRadius}m).`
+        );
+        return null;
+      }
+    }
+
     const timeLabel = nowTimeLabel();
     const late =
       opts.type === 'in' && isTimeLate(timeLabel, settings.workStart || '08:00', settings.lateToleranceMin || 15);
@@ -471,6 +501,10 @@ export function AiAttendancePage({
           summary: result.summary,
           frameData: frame,
         });
+        if (!saved) {
+          if (fromAutoScan) setAutoScanLive(false);
+          return;
+        }
         setAutoSavedInfo({
           employeeId: matchedEmp.id,
           employeeName: matchedEmp.name,
@@ -569,6 +603,7 @@ export function AiAttendancePage({
         summary: aiResult?.summary || '',
         frameData: frameToSave,
       });
+      if (!saved) return;
       if (method === 'ai_face') {
         setAutoSavedInfo({
           employeeId: targetEmp.id,
@@ -944,6 +979,35 @@ export function AiAttendancePage({
                 </button>
               )}
             </div>
+
+            {tab === 'clock' && geofenceActive && (
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-lg border text-xs ${
+                  !gps
+                    ? 'border-amber-200 dark:border-amber-900 bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
+                    : insideGeofence
+                      ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/80 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                      : 'border-rose-200 dark:border-rose-900 bg-rose-50/80 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    <strong>Geofence GPS Aktif</strong> · Radius maks.{' '}
+                    <span className="font-mono-num">{officeRadius}m</span>
+                    {distanceMeters !== null ? (
+                      <>
+                        {' '}· Jarak saat ini <span className="font-mono-num font-semibold">{distanceMeters}m</span>
+                      </>
+                    ) : null}
+                  </span>
+                </div>
+                <StatusText
+                  label={!gps ? 'GPS Belum Diambil' : insideGeofence ? 'Di Dalam Area' : 'Di Luar Area'}
+                  tone={!gps ? 'warning' : insideGeofence ? 'success' : 'danger'}
+                />
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">

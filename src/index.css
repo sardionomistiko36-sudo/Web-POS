@@ -110,4 +110,22 @@
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
+  body.print-receipt-mode.print-paper-58 .receipt-print-target {
+    width: 58mm !important;
+    max-width: 58mm !important;
+    padding: 4mm 3mm !important;
+    border: none !important;
+    border-radius: 0 !important;
+    font-size: 9px !important;
+    top: 0 !important;
+  }
+  body.print-receipt-mode.print-paper-80 .receipt-print-target {
+    width: 80mm !important;
+    max-width: 80mm !important;
+    padding: 5mm 4mm !important;
+    border: none !important;
+    border-radius: 0 !important;
+    font-size: 10px !important;
+    top: 0 !important;
+  }
 }

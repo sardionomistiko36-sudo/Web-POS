@@ -151,6 +151,32 @@ export function isTimeLate(clockTime: string, workStart: string, toleranceMin: n
   return ch * 60 + cm > wh * 60 + wm + toleranceMin;
 }
 
+export function haversineDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c);
+}
+
+export function calcOvertimeHours(clockOutTime: string, workEnd: string): number {
+  const [ch, cm] = clockOutTime.split(':').map(Number);
+  const [eh, em] = workEnd.split(':').map(Number);
+  if ([ch, cm, eh, em].some((n) => Number.isNaN(n))) return 0;
+  const extraMin = ch * 60 + cm - (eh * 60 + em);
+  if (extraMin < 30) return 0;
+  return Math.round((extraMin / 60) * 2) / 2;
+}
+
 export function generateEan13Barcode(existingBarcodes: string[] = []): string {
   const taken = new Set(existingBarcodes.map((b) => b.trim()));
   for (let attempt = 0; attempt < 25; attempt++) {

@@ -1,8 +1,8 @@
-import { useState } from 'react';
-import { Camera, Clock, Edit3, FileText, Image as ImageIcon, Plus, Printer, QrCode, ShieldCheck } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Calculator, Camera, Clock, Edit3, FileText, Image as ImageIcon, Plus, Printer, QrCode, ShieldCheck } from 'lucide-react';
 import type { AttendanceRecord, CashAccount, CompanySetting, Employee, FaceSample, PayrollRecord, UserProfile } from '../types.ts';
 import { createRecord, recordCashTransaction, removeRecord, updateRecord, writeAuditLog } from '../lib/db.ts';
-import { currentMonthISO, formatDateID, formatRp, genDocNo, safeId, todayISO } from '../lib/utils.ts';
+import { calcOvertimeHours, currentMonthISO, formatDateID, formatRp, genDocNo, safeId, todayISO } from '../lib/utils.ts';
 import { Field, Modal, PageHeader, StatusText, btnPrimary, btnSecondary, inputCls, statusTone } from '../components/UI.tsx';
 import { EmployeeFaceCapture, type PendingFaceSample } from '../components/EmployeeFaceCapture.tsx';
 import { EmployeeQrModal } from '../components/EmployeeQrModal.tsx';
@@ -53,6 +53,16 @@ export function EmployeesPage({
   const [deduction, setDeduction] = useState('0');
   const [pendingFace, setPendingFace] = useState<PendingFaceSample | null>(null);
   const [faceConsent, setFaceConsent] = useState(false);
+
+  // Payroll calculator modal state (auto late deduction & overtime pay from attendance)
+  const [payModalEmp, setPayModalEmp] = useState<Employee | null>(null);
+  const [payPeriod, setPayPeriod] = useState(currentMonthISO());
+  const [lateRate, setLateRate] = useState('25000');
+  const [overtimeRate, setOvertimeRate] = useState('20000');
+  const [extraAllowance, setExtraAllowance] = useState('0');
+  const [extraBonus, setExtraBonus] = useState('0');
+  const [extraDeduction, setExtraDeduction] = useState('0');
+  const [paySaving, setPaySaving] = useState(false);
 
   const isAdmin = user.role === 'super_admin' || user.role === 'admin';
   const editingSamples = editing ? faceSamples.filter((s) => s.employeeId === editing.id) : [];
@@ -213,43 +223,90 @@ export function EmployeesPage({
     }
   };
 
-  const handlePaySalary = async (emp: Employee) => {
-    if (!isAdmin) return;
-    const netPay = Math.max(
-      0,
-      emp.baseSalary + (emp.allowance || 0) + (emp.bonus || 0) + (emp.overtimePay || 0) - (emp.deduction || 0)
+  const openPayrollCalculator = (emp: Employee) => {
+    setPayModalEmp(emp);
+    setPayPeriod(currentMonthISO());
+    setExtraAllowance(String(emp.allowance || 0));
+    setExtraBonus(String(emp.bonus || 0));
+    setExtraDeduction('0');
+  };
+
+  const payrollCalc = useMemo(() => {
+    if (!payModalEmp) return null;
+    const periodLogs = attendance.filter(
+      (a) => a.employeeId === payModalEmp.id && (a.date || '').startsWith(payPeriod) && a.status !== 'rejected'
     );
+    const presentDays = periodLogs.filter(
+      (a) => a.type === 'in' && (a.status === 'present' || a.status === 'approved')
+    ).length;
+    const lateDays = periodLogs.filter((a) => a.type === 'in' && a.status === 'late').length;
+    const overtimeHours = Number(
+      periodLogs
+        .filter((a) => a.type === 'out')
+        .reduce((acc, a) => acc + calcOvertimeHours(a.timeLabel, settings.workEnd || '17:00'), 0)
+        .toFixed(1)
+    );
+    const autoLateDeduction = lateDays * Math.max(0, Number(lateRate) || 0);
+    const autoOvertimePay = Math.round(overtimeHours * Math.max(0, Number(overtimeRate) || 0));
+    const baseSalaryVal = payModalEmp.baseSalary || 0;
+    const allowanceVal = Math.max(0, Number(extraAllowance) || 0);
+    const bonusVal = Math.max(0, Number(extraBonus) || 0);
+    const totalOvertime = (payModalEmp.overtimePay || 0) + autoOvertimePay;
+    const totalDeduction =
+      (payModalEmp.deduction || 0) + autoLateDeduction + Math.max(0, Number(extraDeduction) || 0);
+    const netPay = Math.max(0, baseSalaryVal + allowanceVal + bonusVal + totalOvertime - totalDeduction);
+
+    return {
+      presentDays,
+      lateDays,
+      overtimeHours,
+      autoLateDeduction,
+      autoOvertimePay,
+      baseSalaryVal,
+      allowanceVal,
+      bonusVal,
+      totalOvertime,
+      totalDeduction,
+      netPay,
+      totalLogs: periodLogs.length,
+    };
+  }, [payModalEmp, attendance, payPeriod, settings.workEnd, lateRate, overtimeRate, extraAllowance, extraBonus, extraDeduction]);
+
+  const handleConfirmPaySalary = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (!isAdmin || !payModalEmp || !payrollCalc) return;
     const payrollNo = genDocNo('SLP');
     const id = safeId('pay');
+    setPaySaving(true);
     try {
       const record: Omit<PayrollRecord, 'id' | 'createdAt'> = {
         payrollNo,
-        employeeId: emp.id,
-        employeeName: emp.name,
-        period: currentMonthISO(),
-        baseSalary: emp.baseSalary,
-        allowance: emp.allowance || 0,
-        bonus: emp.bonus || 0,
-        overtime: emp.overtimePay || 0,
-        deduction: emp.deduction || 0,
-        netPay,
+        employeeId: payModalEmp.id,
+        employeeName: payModalEmp.name,
+        period: payPeriod,
+        baseSalary: payrollCalc.baseSalaryVal,
+        allowance: payrollCalc.allowanceVal,
+        bonus: payrollCalc.bonusVal,
+        overtime: payrollCalc.totalOvertime,
+        deduction: payrollCalc.totalDeduction,
+        netPay: payrollCalc.netPay,
         paidDate: todayISO(),
         status: 'paid',
         createdBy: user.uid,
       };
       await createRecord('payroll', id, record, false);
-      if (accounts[0] && netPay > 0) {
+      if (accounts[0] && payrollCalc.netPay > 0) {
         await recordCashTransaction(
           {
             txNumber: genDocNo('EX'),
             type: 'expense',
             category: 'Gaji karyawan',
             unit: 'gaji',
-            amount: netPay,
+            amount: payrollCalc.netPay,
             accountId: accounts[0].id,
             paymentMethod: 'Transfer Bank',
-            partyName: emp.name,
-            description: `Gaji periode ${currentMonthISO()} (${payrollNo})`,
+            partyName: payModalEmp.name,
+            description: `Gaji periode ${payPeriod} (${payrollNo}) · Telat ${payrollCalc.lateDays}x · Lembur ${payrollCalc.overtimeHours} jam`,
             refNumber: payrollNo,
             status: 'approved',
             approvedBy: user.uid,
@@ -258,11 +315,21 @@ export function EmployeesPage({
           user
         );
       }
+      await writeAuditLog(
+        user,
+        'CREATE_PAYROLL',
+        'karyawan',
+        `Slip gaji ${payModalEmp.name} periode ${payPeriod} (${formatRp(payrollCalc.netPay)})`,
+        id
+      );
+      setPayModalEmp(null);
       setSlip({ id, ...record });
       await onReload();
-      notify('success', `Slip gaji ${emp.name} dibuat & tercatat di pengeluaran.`);
+      notify('success', `Slip gaji ${payModalEmp.name} (${payPeriod}) dibuat & tercatat di pengeluaran.`);
     } catch {
       notify('error', 'Gagal membuat slip gaji.');
+    } finally {
+      setPaySaving(false);
     }
   };
 
@@ -390,7 +457,7 @@ export function EmployeesPage({
                               >
                                 <Clock className="w-3.5 h-3.5" />
                               </button>
-                              <button type="button" onClick={() => handlePaySalary(e)} title="Buat & Bayar Slip Gaji" className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"><FileText className="w-3.5 h-3.5" /></button>
+                              <button type="button" onClick={() => openPayrollCalculator(e)} title="Hitung & Buat Slip Gaji Otomatis" className="p-1.5 text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded cursor-pointer"><FileText className="w-3.5 h-3.5" /></button>
                               <button type="button" onClick={() => openEdit(e, 'info')} title="Edit" className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"><Edit3 className="w-3.5 h-3.5" /></button>
                             </div>
                           )}
@@ -632,6 +699,148 @@ export function EmployeesPage({
             </div>
             {previewAtt.aiSummary && <p className="text-slate-600 dark:text-slate-300">{previewAtt.aiSummary}</p>}
           </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(payModalEmp)}
+        title={payModalEmp ? `Hitung & Buat Slip Gaji · ${payModalEmp.name}` : 'Hitung Slip Gaji'}
+        onClose={() => setPayModalEmp(null)}
+        wide
+      >
+        {payModalEmp && payrollCalc && (
+          <form onSubmit={handleConfirmPaySalary} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Field label="Periode Gaji" required>
+                <input
+                  type="month"
+                  value={payPeriod}
+                  onChange={(e) => setPayPeriod(e.target.value)}
+                  className={inputCls}
+                  required
+                />
+              </Field>
+              <Field label="Potongan per Telat (Rp)">
+                <input
+                  type="number"
+                  min={0}
+                  value={lateRate}
+                  onChange={(e) => setLateRate(e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Tarif Lembur per Jam (Rp)">
+                <input
+                  type="number"
+                  min={0}
+                  value={overtimeRate}
+                  onChange={(e) => setOvertimeRate(e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 text-xs">
+              <div>
+                <p className="text-slate-500">Hadir Tepat Waktu</p>
+                <p className="font-mono-num text-base font-bold text-emerald-700 dark:text-emerald-400">
+                  {payrollCalc.presentDays} hari
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Terlambat</p>
+                <p className="font-mono-num text-base font-bold text-amber-700 dark:text-amber-400">
+                  {payrollCalc.lateDays} hari
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Total Lembur</p>
+                <p className="font-mono-num text-base font-bold text-blue-700 dark:text-blue-400">
+                  {payrollCalc.overtimeHours} jam
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Batas Jam Pulang</p>
+                <p className="font-mono-num text-base font-bold text-slate-800 dark:text-slate-200">
+                  {settings.workEnd || '17:00'}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Field label="Tunjangan (Rp)">
+                <input
+                  type="number"
+                  min={0}
+                  value={extraAllowance}
+                  onChange={(e) => setExtraAllowance(e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Bonus (Rp)">
+                <input
+                  type="number"
+                  min={0}
+                  value={extraBonus}
+                  onChange={(e) => setExtraBonus(e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Potongan Tambahan (Rp)">
+                <input
+                  type="number"
+                  min={0}
+                  value={extraDeduction}
+                  onChange={(e) => setExtraDeduction(e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-4 text-xs space-y-1.5 font-mono-num">
+              <div className="flex items-center gap-1.5 font-sans text-xs font-semibold text-slate-700 dark:text-slate-200 pb-1.5 border-b border-slate-200 dark:border-slate-700">
+                <Calculator className="w-3.5 h-3.5 text-blue-600" />
+                Rincian Perhitungan Gaji Otomatis
+              </div>
+              <div className="flex justify-between">
+                <span className="font-sans text-slate-600 dark:text-slate-400">Gaji Pokok</span>
+                <span>{formatRp(payrollCalc.baseSalaryVal)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="font-sans text-slate-600 dark:text-slate-400">Tunjangan</span>
+                <span>{formatRp(payrollCalc.allowanceVal)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="font-sans text-slate-600 dark:text-slate-400">Bonus</span>
+                <span>{formatRp(payrollCalc.bonusVal)}</span>
+              </div>
+              <div className="flex justify-between text-blue-700 dark:text-blue-400">
+                <span className="font-sans">
+                  Lembur (tetap {formatRp(payModalEmp.overtimePay || 0)} + otomatis {payrollCalc.overtimeHours} jam)
+                </span>
+                <span>+{formatRp(payrollCalc.totalOvertime)}</span>
+              </div>
+              <div className="flex justify-between text-rose-600 dark:text-rose-400">
+                <span className="font-sans">
+                  Potongan (tetap {formatRp(payModalEmp.deduction || 0)} + telat {payrollCalc.lateDays}x + tambahan)
+                </span>
+                <span>-{formatRp(payrollCalc.totalDeduction)}</span>
+              </div>
+              <div className="flex justify-between font-bold text-sm pt-2 border-t border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100">
+                <span className="font-sans">Total Gaji Bersih (Diterima)</span>
+                <span>{formatRp(payrollCalc.netPay)}</span>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button type="button" onClick={() => setPayModalEmp(null)} className={btnSecondary}>
+                Batal
+              </button>
+              <button type="submit" disabled={paySaving} className={btnPrimary}>
+                {paySaving ? 'Menyimpan...' : 'Simpan & Cetak Slip Gaji'}
+              </button>
+            </div>
+          </form>
         )}
       </Modal>
 

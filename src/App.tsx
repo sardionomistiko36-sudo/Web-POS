@@ -25,7 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { onAuthStateChanged, sendEmailVerification, signOut, type User as FirebaseUser } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, limit, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
 import { auth, db, isSuperAdminEmail } from './lib/firebase.ts';
 import {
   captureQrParamsFromUrl,
@@ -176,6 +176,62 @@ function WorkspaceApp() {
       setActiveTab('absensi');
     }
   }, [profile, pendingQrLink]);
+
+  // Real-time Firestore listeners so phones, cashiers, and admin stay synced automatically
+  useEffect(() => {
+    if (!profile || !auth.currentUser || !emailVerified) return;
+    const isAdmin = profile.role === 'super_admin' || profile.role === 'admin';
+    const unsubs: Array<() => void> = [];
+
+    const watch = <T,>(colName: string, maxRows: number, setter: (rows: T[]) => void) => {
+      try {
+        const q = query(collection(db, colName), limit(maxRows));
+        unsubs.push(
+          onSnapshot(
+            q,
+            (snap) => setter(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T)),
+            () => undefined
+          )
+        );
+      } catch {
+        // ignore listener setup error
+      }
+    };
+
+    watch<CashAccount>('cashAccounts', 50, setAccounts);
+    watch<FinancialTx>('transactions', 200, setTransactions);
+    watch<Product>('products', 200, setProducts);
+    watch<Sale>('sales', 150, setSales);
+    watch<PrintOrder>('printOrders', 150, setPrintOrders);
+    watch<ServiceOrder>('serviceOrders', 150, setServiceOrders);
+    watch<PhotoBooking>('photoBookings', 150, setPhotoBookings);
+    watch<Employee>('employees', 100, setEmployees);
+    watch<AttendanceRecord>('attendance', 300, setAttendance);
+
+    try {
+      const leaveQ = isAdmin
+        ? query(collection(db, 'leaveRequests'), limit(100))
+        : query(collection(db, 'leaveRequests'), where('userUid', '==', profile.uid), limit(50));
+      unsubs.push(
+        onSnapshot(
+          leaveQ,
+          (snap) => setLeaves(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as LeaveRequest)),
+          () => undefined
+        )
+      );
+    } catch {
+      // ignore
+    }
+
+    if (isAdmin) {
+      watch<FaceSample>('faceSamples', 100, setFaceSamples);
+      watch<PayrollRecord>('payroll', 120, setPayrolls);
+    }
+
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [profile, emailVerified]);
 
   const getAuthHeader = useCallback(async (): Promise<Record<string, string>> => {
     if (authTokenRef.current) {

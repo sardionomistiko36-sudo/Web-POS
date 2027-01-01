@@ -27,6 +27,7 @@ import {
 import {
   captureSafeVideoFrame,
   compressImageFile,
+  haversineDistanceMeters,
   isTimeLate,
   nowTimeLabel,
   todayISO,
@@ -103,6 +104,20 @@ export function QrAttendancePanel({
 
   const canWrite = user.role !== 'viewer';
   const kioskLink = useMemo(() => buildKioskQrUrl(cleanOrigin(baseOrigin)), [baseOrigin]);
+  const officeRadius = Math.max(10, Number(settings.officeRadiusMeters) || 150);
+  const officeLat = typeof settings.officeLat === 'number' ? settings.officeLat : 0;
+  const officeLng = typeof settings.officeLng === 'number' ? settings.officeLng : 0;
+  const geofenceActive = Boolean(
+    settings.geofenceEnabled &&
+      Number.isFinite(officeLat) &&
+      Number.isFinite(officeLng) &&
+      (officeLat !== 0 || officeLng !== 0)
+  );
+  const distanceMeters =
+    geofenceActive && gps
+      ? Math.round(haversineDistanceMeters(gps.lat, gps.lng, officeLat, officeLng))
+      : null;
+  const insideGeofence = !geofenceActive || (distanceMeters !== null && distanceMeters <= officeRadius);
 
   // Pre-fill mobile check-in employee when launched via QR deep link
   useEffect(() => {
@@ -222,6 +237,16 @@ export function QrAttendancePanel({
         notify('error', `Karyawan ${emp.name} berstatus nonaktif.`);
         return;
       }
+      if (geofenceActive) {
+        if (!gps) {
+          notify('error', 'Geofence aktif: klik Ambil GPS terlebih dahulu untuk verifikasi lokasi absensi.');
+          return;
+        }
+        if (distanceMeters === null || distanceMeters > officeRadius) {
+          notify('error', `Di luar radius absensi (${distanceMeters ?? '-'}m / maks. ${officeRadius}m).`);
+          return;
+        }
+      }
       const { type: resolvedType, alreadyComplete } = resolveClockType(emp.id);
       if (alreadyComplete) {
         notify(
@@ -282,7 +307,20 @@ export function QrAttendancePanel({
         setBusy(false);
       }
     },
-    [canWrite, gps, notify, onReload, resolveClockType, savePhoto, settings.lateToleranceMin, settings.workStart, user]
+    [
+      canWrite,
+      distanceMeters,
+      geofenceActive,
+      gps,
+      notify,
+      officeRadius,
+      onReload,
+      resolveClockType,
+      savePhoto,
+      settings.lateToleranceMin,
+      settings.workStart,
+      user,
+    ]
   );
 
   const handleDecodedQrText = useCallback(
@@ -533,6 +571,30 @@ export function QrAttendancePanel({
               {gps ? `${gps.lat}, ${gps.lng}` : 'Ambil Lokasi GPS'}
             </button>
           </div>
+          {geofenceActive && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
+                !gps
+                  ? 'border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
+                  : insideGeofence
+                    ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
+                    : 'border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300'
+              }`}
+            >
+              <span>
+                Geofence maks. <span className="font-mono-num">{officeRadius}m</span>
+                {distanceMeters !== null ? (
+                  <>
+                    {' '}· Jarak <span className="font-mono-num font-semibold">{distanceMeters}m</span>
+                  </>
+                ) : null}
+              </span>
+              <StatusText
+                label={!gps ? 'GPS Belum Diambil' : insideGeofence ? 'Di Dalam Area' : 'Di Luar Area'}
+                tone={!gps ? 'warning' : insideGeofence ? 'success' : 'danger'}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -607,6 +669,35 @@ export function QrAttendancePanel({
                 {gps ? `${gps.lat}, ${gps.lng}` : 'Ambil GPS'}
               </button>
             </div>
+
+            {geofenceActive && (
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-lg border text-xs ${
+                  !gps
+                    ? 'border-amber-200 dark:border-amber-900 bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
+                    : insideGeofence
+                      ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/80 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                      : 'border-rose-200 dark:border-rose-900 bg-rose-50/80 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    <strong>Geofence GPS Aktif</strong> · Radius maks.{' '}
+                    <span className="font-mono-num">{officeRadius}m</span>
+                    {distanceMeters !== null ? (
+                      <>
+                        {' '}· Jarak saat ini <span className="font-mono-num font-semibold">{distanceMeters}m</span>
+                      </>
+                    ) : null}
+                  </span>
+                </div>
+                <StatusText
+                  label={!gps ? 'GPS Belum Diambil' : insideGeofence ? 'Di Dalam Area' : 'Di Luar Area'}
+                  tone={!gps ? 'warning' : insideGeofence ? 'success' : 'danger'}
+                />
+              </div>
+            )}
           </div>
 
           {/* Right control & result column */}

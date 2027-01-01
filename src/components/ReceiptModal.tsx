@@ -1,7 +1,11 @@
+import { useEffect, useState } from 'react';
 import { MessageCircle, Printer } from 'lucide-react';
 import type { CompanySetting } from '../types.ts';
 import { formatDateID, formatRp } from '../lib/utils.ts';
 import { Modal, btnPrimary, btnSecondary } from './UI.tsx';
+
+export type ReceiptPaperMode = 'standard' | '58mm' | '80mm';
+const PAPER_STORAGE_KEY = 'kt_receipt_paper';
 
 export interface ReceiptItem {
   label: string;
@@ -27,10 +31,16 @@ export interface ReceiptData {
   printLabel?: string;
 }
 
-export function triggerReceiptPrint() {
-  document.body.classList.add('print-receipt-mode');
+export function triggerReceiptPrint(paper: ReceiptPaperMode = 'standard') {
+  const paperClass =
+    paper === '58mm'
+      ? 'print-paper-58'
+      : paper === '80mm'
+        ? 'print-paper-80'
+        : 'print-paper-standard';
+  document.body.classList.add('print-receipt-mode', paperClass);
   const cleanup = () => {
-    document.body.classList.remove('print-receipt-mode');
+    document.body.classList.remove('print-receipt-mode', 'print-paper-58', 'print-paper-80', 'print-paper-standard');
     window.removeEventListener('afterprint', cleanup);
   };
   window.addEventListener('afterprint', cleanup);
@@ -53,6 +63,31 @@ export function ReceiptModal({
   onClose: () => void;
   onSendWa?: () => void;
 }) {
+  const [paper, setPaper] = useState<ReceiptPaperMode>(() => {
+    try {
+      const saved = localStorage.getItem(PAPER_STORAGE_KEY);
+      if (saved === '58mm' || saved === '80mm' || saved === 'standard') return saved;
+    } catch {
+      // ignore
+    }
+    return 'standard';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PAPER_STORAGE_KEY, paper);
+    } catch {
+      // ignore
+    }
+  }, [paper]);
+
+  const previewWidthCls =
+    paper === '58mm'
+      ? 'max-w-[240px] mx-auto px-3.5 py-4 text-[10px]'
+      : paper === '80mm'
+        ? 'max-w-[320px] mx-auto px-5 py-5 text-[11px]'
+        : 'px-7 py-6 text-xs';
+
   return (
     <Modal
       open={open && Boolean(receipt)}
@@ -62,7 +97,9 @@ export function ReceiptModal({
     >
       {receipt && (
         <div className="space-y-4">
-          <div className="receipt-print-target bg-white text-slate-900 border border-dashed border-slate-300 rounded-[10px] px-7 py-6 text-xs">
+          <div
+            className={`receipt-print-target bg-white text-slate-900 border border-dashed border-slate-300 rounded-[10px] ${previewWidthCls}`}
+          >
             <div className="text-center border-b border-dashed border-slate-300 pb-4">
               <h4 className="font-display text-lg font-bold tracking-tight text-slate-900">
                 {settings.businessName}
@@ -141,22 +178,46 @@ export function ReceiptModal({
             )}
           </div>
 
-          <div className="flex justify-end gap-2 no-print">
-            {onSendWa && (
-              <button type="button" onClick={onSendWa} className={btnSecondary}>
-                <MessageCircle className="w-4 h-4 text-emerald-700" />
-                Kirim WA
+          <div className="flex flex-wrap items-center justify-between gap-2 no-print">
+            <div className="inline-flex items-center gap-0.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+              {(
+                [
+                  ['standard', 'Standar'],
+                  ['58mm', 'Thermal 58mm'],
+                  ['80mm', 'Thermal 80mm'],
+                ] as const
+              ).map(([mode, lbl]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setPaper(mode)}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer transition-colors ${
+                    paper === mode
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              {onSendWa && (
+                <button type="button" onClick={onSendWa} className={btnSecondary}>
+                  <MessageCircle className="w-4 h-4 text-emerald-700" />
+                  Kirim WA
+                </button>
+              )}
+              <button type="button" onClick={() => triggerReceiptPrint(paper)} className={btnPrimary}>
+                <Printer className="w-4 h-4" />
+                {receipt.printLabel ||
+                  (receipt.title?.toLowerCase().includes('struk')
+                    ? 'Cetak Struk'
+                    : receipt.title?.toLowerCase().includes('bukti')
+                      ? 'Cetak Bukti'
+                      : 'Cetak Nota')}
               </button>
-            )}
-            <button type="button" onClick={triggerReceiptPrint} className={btnPrimary}>
-              <Printer className="w-4 h-4" />
-              {receipt.printLabel ||
-                (receipt.title?.toLowerCase().includes('struk')
-                  ? 'Cetak Struk'
-                  : receipt.title?.toLowerCase().includes('bukti')
-                    ? 'Cetak Bukti'
-                    : 'Cetak Nota')}
-            </button>
+            </div>
           </div>
         </div>
       )}
