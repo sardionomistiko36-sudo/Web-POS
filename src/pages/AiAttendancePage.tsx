@@ -42,9 +42,13 @@ export function AiAttendancePage({
   onReload,
   notify,
 }: AttendanceProps) {
+  const AUTO_DETECT_ID = '__auto__';
   const [tab, setTab] = useState<'clock' | 'register' | 'logs' | 'leave'>('clock');
-  const [selectedEmpId, setSelectedEmpId] = useState(employees[0]?.id || '');
-  const [clockType, setClockType] = useState<'in' | 'out'>('in');
+  const [selectedEmpId, setSelectedEmpId] = useState<string>(() =>
+    faceSamples.length > 0 ? AUTO_DETECT_ID : employees[0]?.id || ''
+  );
+  const [clockType, setClockType] = useState<'auto' | 'in' | 'out'>('auto');
+  const [autoRecord, setAutoRecord] = useState(true);
   const [camActive, setCamActive] = useState(false);
   const [camError, setCamError] = useState('');
   const [snapshot, setSnapshot] = useState('');
@@ -52,9 +56,18 @@ export function AiAttendancePage({
     faceDetected: boolean;
     livenessOk: boolean;
     isMatch: boolean;
+    matchedEmployeeId?: string;
+    matchedEmployeeName?: string;
     confidence: number;
     summary: string;
     warning: string;
+  } | null>(null);
+  const [autoSavedInfo, setAutoSavedInfo] = useState<{
+    employeeName: string;
+    type: 'in' | 'out';
+    timeLabel: string;
+    status: AttendanceRecord['status'];
+    confidence: number;
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
@@ -72,7 +85,19 @@ export function AiAttendancePage({
 
   const isAdmin = user.role === 'super_admin' || user.role === 'admin';
   const canWrite = user.role !== 'viewer';
-  const selectedEmp = employees.find((e) => e.id === selectedEmpId) || employees[0];
+  const isAutoMode = tab === 'clock' && selectedEmpId === AUTO_DETECT_ID;
+  const selectedEmp =
+    employees.find((e) => e.id === selectedEmpId) || (tab === 'register' || tab === 'leave' ? employees[0] : undefined);
+
+  // Build unique latest face sample per active employee (max 10 for fast AI identification)
+  const registeredCandidates = employees
+    .map((emp) => {
+      const sample = faceSamples.find((s) => s.employeeId === emp.id && s.imageData);
+      if (!sample) return null;
+      return { employeeId: emp.id, employeeName: emp.name, image: sample.imageData };
+    })
+    .filter((c): c is { employeeId: string; employeeName: string; image: string } => Boolean(c))
+    .slice(0, 10);
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -122,8 +147,77 @@ export function AiAttendancePage({
     );
   };
 
+  const resolveClockTypeForEmployee = (empId: string): { type: 'in' | 'out'; alreadyComplete: boolean } => {
+    const today = todayISO();
+    const todayLogs = attendance.filter((a) => a.employeeId === empId && a.date === today && a.status !== 'rejected');
+    const hasIn = todayLogs.some((a) => a.type === 'in');
+    const hasOut = todayLogs.some((a) => a.type === 'out');
+
+    if (clockType === 'in') return { type: 'in', alreadyComplete: hasIn };
+    if (clockType === 'out') return { type: 'out', alreadyComplete: hasOut };
+    if (!hasIn) return { type: 'in', alreadyComplete: false };
+    if (!hasOut) return { type: 'out', alreadyComplete: false };
+    return { type: 'out', alreadyComplete: true };
+  };
+
+  const persistAttendanceRecord = async (opts: {
+    employee: Employee;
+    method: 'ai_face' | 'manual';
+    type: 'in' | 'out';
+    confidence: number;
+    livenessOk: boolean;
+    summary: string;
+    frameData: string;
+  }): Promise<{ status: AttendanceRecord['status']; timeLabel: string }> => {
+    const timeLabel = nowTimeLabel();
+    const late =
+      opts.type === 'in' && isTimeLate(timeLabel, settings.workStart || '08:00', settings.lateToleranceMin || 15);
+    const status: AttendanceRecord['status'] =
+      opts.method === 'manual' ? 'manual_pending' : late ? 'late' : 'present';
+
+    const id = safeId('att');
+    await createRecord('attendance', id, {
+      employeeId: opts.employee.id,
+      employeeName: opts.employee.name,
+      date: todayISO(),
+      type: opts.type,
+      timeLabel,
+      status,
+      method: opts.method,
+      confidence: opts.confidence,
+      livenessOk: opts.livenessOk,
+      aiSummary: (
+        opts.summary || (opts.method === 'manual' ? 'Absensi manual menunggu persetujuan admin' : '')
+      ).slice(0, 300),
+      gpsLat: gps?.lat ?? 0,
+      gpsLng: gps?.lng ?? 0,
+      photoData: opts.frameData.slice(0, 175000),
+      recordedBy: user.uid,
+    });
+    await writeAuditLog(
+      user,
+      `ATTENDANCE_${opts.type.toUpperCase()}`,
+      'absensi',
+      `${opts.employee.name} (${opts.method}, ${status})`,
+      id
+    );
+    return { status, timeLabel };
+  };
+
   const handleCaptureAndVerify = async () => {
-    if (!videoRef.current || !selectedEmp) return;
+    if (!videoRef.current) return;
+    if (isAutoMode && registeredCandidates.length === 0) {
+      notify(
+        'error',
+        'Belum ada sampel wajah terdaftar. Daftarkan wajah karyawan di menu Karyawan → Edit → Deteksi Wajah AI atau tab Registrasi Wajah.'
+      );
+      return;
+    }
+    if (!isAutoMode && !selectedEmp) {
+      notify('error', 'Pilih karyawan terlebih dahulu.');
+      return;
+    }
+
     const frame = captureVideoFrame(videoRef.current, 520, 0.6);
     if (!frame) {
       notify('error', 'Gagal mengambil gambar dari kamera.');
@@ -132,23 +226,106 @@ export function AiAttendancePage({
     setSnapshot(frame);
     setBusy(true);
     setAiResult(null);
+    setAutoSavedInfo(null);
+
     try {
-      const refSample = faceSamples.find((s) => s.employeeId === selectedEmp.id);
-      const resp = await fetch('/api/ai/verify-face', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          employeeName: selectedEmp.name,
-          liveImage: frame,
-          referenceImage: refSample?.imageData,
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        notify('error', data.error || 'Verifikasi AI gagal.');
-        return;
+      let result: {
+        faceDetected: boolean;
+        livenessOk: boolean;
+        isMatch: boolean;
+        matchedEmployeeId?: string;
+        matchedEmployeeName?: string;
+        confidence: number;
+        summary: string;
+        warning: string;
+      };
+
+      if (isAutoMode) {
+        const resp = await fetch('/api/ai/identify-face', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            liveImage: frame,
+            candidates: registeredCandidates,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          notify('error', data.error || 'Identifikasi wajah otomatis AI gagal.');
+          return;
+        }
+        result = data;
+      } else {
+        const refSample = faceSamples.find((s) => s.employeeId === selectedEmp!.id);
+        const resp = await fetch('/api/ai/verify-face', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            employeeName: selectedEmp!.name,
+            liveImage: frame,
+            referenceImage: refSample?.imageData,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          notify('error', data.error || 'Verifikasi AI gagal.');
+          return;
+        }
+        result = {
+          ...data,
+          matchedEmployeeId: data.isMatch ? selectedEmp!.id : '',
+          matchedEmployeeName: data.isMatch ? selectedEmp!.name : '',
+        };
       }
-      setAiResult(data);
+
+      setAiResult(result);
+
+      // Automatically record presence when AI face check passes & confidence >= 65%
+      const matchedEmp = result.matchedEmployeeId
+        ? employees.find((e) => e.id === result.matchedEmployeeId)
+        : selectedEmp;
+
+      if (
+        autoRecord &&
+        canWrite &&
+        result.faceDetected &&
+        result.livenessOk &&
+        result.isMatch &&
+        Number(result.confidence || 0) >= 65 &&
+        matchedEmp
+      ) {
+        const { type: resolvedType, alreadyComplete } = resolveClockTypeForEmployee(matchedEmp.id);
+        if (alreadyComplete) {
+          notify(
+            'error',
+            `${matchedEmp.name} sudah mencatat absensi ${resolvedType === 'in' ? 'Masuk' : 'Pulang'} hari ini.`
+          );
+          return;
+        }
+
+        const saved = await persistAttendanceRecord({
+          employee: matchedEmp,
+          method: 'ai_face',
+          type: resolvedType,
+          confidence: Number(result.confidence || 0),
+          livenessOk: true,
+          summary: result.summary,
+          frameData: frame,
+        });
+        setAutoSavedInfo({
+          employeeName: matchedEmp.name,
+          type: resolvedType,
+          timeLabel: saved.timeLabel,
+          status: saved.status,
+          confidence: Number(result.confidence || 0),
+        });
+        stopCamera();
+        await onReload();
+        notify(
+          'success',
+          `Presensi ${resolvedType === 'in' ? 'Masuk' : 'Pulang'} otomatis tercatat untuk ${matchedEmp.name} (${saved.timeLabel}${saved.status === 'late' ? ' · Terlambat' : ''}).`
+        );
+      }
     } catch {
       notify('error', 'Tidak dapat menghubungi layanan verifikasi AI.');
     } finally {
@@ -157,38 +334,41 @@ export function AiAttendancePage({
   };
 
   const handleSaveAttendance = async (method: 'ai_face' | 'manual') => {
-    if (!selectedEmp || !canWrite) return;
+    const targetEmp =
+      (method === 'ai_face' && aiResult?.matchedEmployeeId
+        ? employees.find((e) => e.id === aiResult.matchedEmployeeId)
+        : selectedEmp) || employees[0];
+    if (!targetEmp || !canWrite) return;
+
+    const { type: resolvedType, alreadyComplete } = resolveClockTypeForEmployee(targetEmp.id);
+    if (method === 'ai_face' && alreadyComplete) {
+      notify(
+        'error',
+        `${targetEmp.name} sudah mencatat absensi ${resolvedType === 'in' ? 'Masuk' : 'Pulang'} hari ini.`
+      );
+      return;
+    }
+
     setBusy(true);
     try {
-      const timeLabel = nowTimeLabel();
-      const late = clockType === 'in' && isTimeLate(timeLabel, settings.workStart || '08:00', settings.lateToleranceMin || 15);
-      const status: AttendanceRecord['status'] =
-        method === 'manual' ? 'manual_pending' : late ? 'late' : 'present';
-
-      const id = safeId('att');
-      await createRecord('attendance', id, {
-        employeeId: selectedEmp.id,
-        employeeName: selectedEmp.name,
-        date: todayISO(),
-        type: clockType,
-        timeLabel,
-        status,
+      const saved = await persistAttendanceRecord({
+        employee: targetEmp,
         method,
+        type: method === 'manual' && clockType !== 'auto' ? clockType : resolvedType,
         confidence: aiResult?.confidence ?? 0,
         livenessOk: aiResult?.livenessOk ?? false,
-        aiSummary: (aiResult?.summary || (method === 'manual' ? 'Absensi manual menunggu persetujuan admin' : '')).slice(0, 300),
-        gpsLat: gps?.lat ?? 0,
-        gpsLng: gps?.lng ?? 0,
-        photoData: snapshot.slice(0, 175000),
-        recordedBy: user.uid,
+        summary: aiResult?.summary || '',
+        frameData: snapshot,
       });
-      await writeAuditLog(
-        user,
-        `ATTENDANCE_${clockType.toUpperCase()}`,
-        'absensi',
-        `${selectedEmp.name} (${method}, ${status})`,
-        id
-      );
+      if (method === 'ai_face') {
+        setAutoSavedInfo({
+          employeeName: targetEmp.name,
+          type: resolvedType,
+          timeLabel: saved.timeLabel,
+          status: saved.status,
+          confidence: aiResult?.confidence ?? 0,
+        });
+      }
       stopCamera();
       setSnapshot('');
       setAiResult(null);
@@ -197,7 +377,7 @@ export function AiAttendancePage({
         'success',
         method === 'manual'
           ? 'Absensi manual diajukan & menunggu persetujuan admin.'
-          : `Absensi ${clockType === 'in' ? 'Masuk' : 'Pulang'} ${selectedEmp.name} berhasil dicatat.`
+          : `Absensi ${resolvedType === 'in' ? 'Masuk' : 'Pulang'} ${targetEmp.name} berhasil dicatat.`
       );
     } catch {
       notify('error', 'Gagal menyimpan catatan absensi.');
@@ -398,9 +578,14 @@ export function AiAttendancePage({
               ) : (
                 <>
                   {tab === 'clock' ? (
-                    <button type="button" onClick={handleCaptureAndVerify} disabled={busy || !selectedEmp} className={btnPrimary}>
+                    <button
+                      type="button"
+                      onClick={handleCaptureAndVerify}
+                      disabled={busy || (!isAutoMode && !selectedEmp)}
+                      className={btnPrimary}
+                    >
                       {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserCheck className="w-4 h-4" />}
-                      Ambil Foto & Verifikasi AI
+                      {autoRecord ? 'Pindai & Catat Presensi Otomatis' : 'Ambil Foto & Verifikasi AI'}
                     </button>
                   ) : (
                     <button type="button" onClick={handleRegisterFace} disabled={busy || !selectedEmp} className={btnPrimary}>
@@ -423,8 +608,21 @@ export function AiAttendancePage({
           </div>
 
           <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-            <Field label="Pilih Karyawan" required>
-              <select value={selectedEmp?.id || ''} onChange={(e) => setSelectedEmpId(e.target.value)} className={inputCls}>
+            <Field label={tab === 'clock' ? 'Mode Deteksi / Karyawan' : 'Pilih Karyawan'} required>
+              <select
+                value={tab === 'clock' ? selectedEmpId : selectedEmp?.id || ''}
+                onChange={(e) => {
+                  setSelectedEmpId(e.target.value);
+                  setAutoSavedInfo(null);
+                  setAiResult(null);
+                }}
+                className={inputCls}
+              >
+                {tab === 'clock' && (
+                  <option value={AUTO_DETECT_ID}>
+                    Deteksi Otomatis ({registeredCandidates.length} wajah terdaftar)
+                  </option>
+                )}
                 {employees.map((e) => (
                   <option key={e.id} value={e.id}>
                     {e.name} ({e.position}) {e.faceRegistered ? '· Wajah Terdaftar' : ''}
@@ -435,22 +633,60 @@ export function AiAttendancePage({
 
             {tab === 'clock' ? (
               <>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setClockType('in')}
-                    className={`py-2 text-xs font-semibold rounded-lg border cursor-pointer ${clockType === 'in' ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700' : 'border-slate-200 dark:border-slate-700'}`}
-                  >
-                    Absen Masuk
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setClockType('out')}
-                    className={`py-2 text-xs font-semibold rounded-lg border cursor-pointer ${clockType === 'out' ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700' : 'border-slate-200 dark:border-slate-700'}`}
-                  >
-                    Absen Pulang
-                  </button>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['auto', 'Otomatis'],
+                      ['in', 'Masuk'],
+                      ['out', 'Pulang'],
+                    ] as const
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setClockType(val)}
+                      className={`py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                        clockType === val
+                          ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
                 </div>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoRecord}
+                    onChange={(e) => setAutoRecord(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="text-blue-800 dark:text-blue-300">Catat Presensi Otomatis</strong> — Saat wajah cocok (skor &ge; 65%) dan lolos uji keaslian, absensi langsung tersimpan ke riwayat presensi.
+                  </span>
+                </label>
+
+                {autoSavedInfo && (
+                  <div className="p-4 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                        Presensi Otomatis Tercatat
+                      </span>
+                      <StatusText
+                        label={autoSavedInfo.status === 'late' ? 'Terlambat' : 'Hadir'}
+                        tone={autoSavedInfo.status === 'late' ? 'warning' : 'success'}
+                      />
+                    </div>
+                    <p className="text-slate-800 dark:text-slate-100 font-medium">
+                      {autoSavedInfo.employeeName} · Absen {autoSavedInfo.type === 'in' ? 'Masuk' : 'Pulang'}
+                    </p>
+                    <p className="font-mono-num text-[11px] text-slate-600 dark:text-slate-300">
+                      Jam {autoSavedInfo.timeLabel} · Kecocokan AI {Math.round(autoSavedInfo.confidence)}%
+                    </p>
+                  </div>
+                )}
 
                 {aiResult && (
                   <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 space-y-2 text-xs">
@@ -462,6 +698,14 @@ export function AiAttendancePage({
                       <span className="text-slate-500">Uji Keaslian (Liveness)</span>
                       <StatusText label={aiResult.livenessOk ? 'Wajah Asli' : 'Indikasi Spoof'} tone={aiResult.livenessOk ? 'success' : 'danger'} />
                     </div>
+                    {aiResult.matchedEmployeeName && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Karyawan Teridentifikasi</span>
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          {aiResult.matchedEmployeeName}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between">
                       <span className="text-slate-500">Kecocokan</span>
                       <span className="font-mono-num font-semibold">
@@ -472,7 +716,7 @@ export function AiAttendancePage({
                       {aiResult.summary}
                     </p>
                     {aiResult.warning && <p className="text-amber-700 dark:text-amber-400">{aiResult.warning}</p>}
-                    {aiResult.faceDetected && aiResult.livenessOk && aiResult.isMatch && (
+                    {!autoSavedInfo && aiResult.faceDetected && aiResult.livenessOk && aiResult.isMatch && (
                       <button type="button" onClick={() => handleSaveAttendance('ai_face')} disabled={busy} className={`${btnPrimary} w-full mt-2`}>
                         Catat Absensi AI
                       </button>
@@ -482,9 +726,14 @@ export function AiAttendancePage({
 
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
                   <p className="text-[11px] text-slate-500 mb-2">
-                    Jika kamera/AI terkendala, gunakan pengajuan absensi manual untuk diverifikasi admin.
+                    Jika kamera/AI terkendala, pilih nama karyawan lalu ajukan absensi manual untuk diverifikasi admin.
                   </p>
-                  <button type="button" onClick={() => handleSaveAttendance('manual')} disabled={busy || !selectedEmp || !canWrite} className={`${btnSecondary} w-full`}>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveAttendance('manual')}
+                    disabled={busy || (!selectedEmp && !isAutoMode) || employees.length === 0 || !canWrite}
+                    className={`${btnSecondary} w-full`}
+                  >
                     Ajukan Absensi Manual
                   </button>
                 </div>

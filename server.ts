@@ -676,6 +676,150 @@ app.post('/api/ai/verify-face', async (req, res) => {
   }
 });
 
+const identifyFaceSchema = z.object({
+  liveImage: z.string().min(50).max(3_500_000),
+  candidates: z
+    .array(
+      z.object({
+        employeeId: z.string().min(1).max(128),
+        employeeName: z.string().min(1).max(120),
+        image: z.string().min(50).max(1_000_000),
+      })
+    )
+    .min(1)
+    .max(10),
+});
+
+app.post('/api/ai/identify-face', async (req, res) => {
+  try {
+    const parsed = identifyFaceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Data pemindaian wajah tidak valid atau terlalu banyak kandidat (maks. 10).' });
+      return;
+    }
+
+    const live = parseDataUrl(parsed.data.liveImage);
+    if (!live) {
+      res.status(400).json({ error: 'Format foto kamera tidak valid.' });
+      return;
+    }
+
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'Layanan AI belum dikonfigurasi pada server.' });
+      return;
+    }
+
+    const inputBlocks: Array<
+      | { type: 'image'; mime_type: string; data: string }
+      | { type: 'text'; text: string }
+    > = [];
+
+    const validCandidates: Array<{ employeeId: string; employeeName: string }> = [];
+    parsed.data.candidates.forEach((c, idx) => {
+      const parsedImg = parseDataUrl(c.image);
+      if (!parsedImg) return;
+      validCandidates.push({ employeeId: c.employeeId, employeeName: c.employeeName });
+      inputBlocks.push(
+        { type: 'text', text: `KANDIDAT ${idx + 1} | employeeId: "${c.employeeId}" | nama: "${c.employeeName}"` },
+        { type: 'image', mime_type: parsedImg.mimeType, data: parsedImg.data }
+      );
+    });
+
+    if (validCandidates.length === 0) {
+      res.status(400).json({ error: 'Tidak ada gambar referensi wajah kandidat yang valid.' });
+      return;
+    }
+
+    inputBlocks.push(
+      { type: 'text', text: 'KAMERA LANGSUNG (Tangkapan presensi saat ini):' },
+      { type: 'image', mime_type: live.mimeType, data: live.data },
+      {
+        type: 'text',
+        text: `Identifikasi siapa orang pada KAMERA LANGSUNG dengan membandingkannya terhadap seluruh KANDIDAT di atas. Periksa secara ketat: (1) pastikan ada tepat satu wajah manusia asli di kamera langsung (faceDetected), (2) pastikan bukan foto dari layar HP/monitor/kertas cetak (livenessOk), (3) jika cocok jelas dengan salah satu kandidat, kembalikan employeeId dan nama persis kandidat tersebut dengan isMatch=true dan skor confidence 0-100; jika tidak ada yang cocok jelas, set isMatch=false dan matchedEmployeeId="". Tulis summary dan warning singkat dalam Bahasa Indonesia.`,
+      }
+    );
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'Anda adalah sistem identifikasi wajah otomatis untuk presensi karyawan. Bandingkan wajah langsung dengan daftar kandidat secara objektif dan ketat. Jangan menebak jika wajah tidak jelas, lebih dari satu orang, atau tampak indikasi spoofing layar/kertas. Balas hanya JSON sesuai skema.',
+      input: inputBlocks,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            faceDetected: { type: 'boolean' },
+            livenessOk: { type: 'boolean' },
+            isMatch: { type: 'boolean' },
+            matchedEmployeeId: { type: 'string' },
+            matchedEmployeeName: { type: 'string' },
+            confidence: { type: 'number' },
+            summary: { type: 'string' },
+            warning: { type: 'string' },
+          },
+          required: [
+            'faceDetected',
+            'livenessOk',
+            'isMatch',
+            'matchedEmployeeId',
+            'matchedEmployeeName',
+            'confidence',
+            'summary',
+            'warning',
+          ],
+        },
+      },
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() || '{}';
+    const result = JSON.parse(rawText) as {
+      faceDetected?: boolean;
+      livenessOk?: boolean;
+      isMatch?: boolean;
+      matchedEmployeeId?: string;
+      matchedEmployeeName?: string;
+      confidence?: number;
+      summary?: string;
+      warning?: string;
+    };
+
+    const matched = validCandidates.find((c) => c.employeeId === result.matchedEmployeeId);
+    if (!result.isMatch || !matched) {
+      res.json({
+        faceDetected: Boolean(result.faceDetected),
+        livenessOk: Boolean(result.livenessOk),
+        isMatch: false,
+        matchedEmployeeId: '',
+        matchedEmployeeName: '',
+        confidence: Number(result.confidence || 0),
+        summary: String(result.summary || 'Wajah tidak cocok dengan kandidat terdaftar.'),
+        warning: String(result.warning || ''),
+      });
+      return;
+    }
+
+    res.json({
+      faceDetected: Boolean(result.faceDetected),
+      livenessOk: Boolean(result.livenessOk),
+      isMatch: true,
+      matchedEmployeeId: matched.employeeId,
+      matchedEmployeeName: matched.employeeName,
+      confidence: Number(result.confidence || 0),
+      summary: String(result.summary || `Wajah cocok dengan ${matched.employeeName}.`),
+      warning: String(result.warning || ''),
+    });
+  } catch (err) {
+    console.error('AI identify-face error:', err);
+    res.status(502).json({
+      error: 'Gagal menjalankan identifikasi wajah otomatis AI. Gunakan pilihan karyawan manual jika diperlukan.',
+    });
+  }
+});
+
 const analyzeProofSchema = z.object({
   image: z.string().min(50).max(3_500_000),
   context: z.string().max(120).optional(),

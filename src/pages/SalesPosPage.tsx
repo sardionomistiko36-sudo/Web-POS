@@ -433,50 +433,109 @@ export function SalesPosPage({
       )}
 
       {/* Receipt Modal */}
-      <Modal open={Boolean(receiptSale)} title="Struk / Invoice Penjualan" onClose={() => setReceiptSale(null)}>
+      <Modal
+        open={Boolean(receiptSale)}
+        title="Struk / Invoice Penjualan"
+        onClose={() => setReceiptSale(null)}
+        printable
+      >
         {receiptSale && (
           <div className="space-y-4">
-            <div className="print-container border border-dashed border-slate-300 dark:border-slate-700 rounded-lg p-5 text-xs space-y-3">
-              <div className="text-center border-b border-dashed border-slate-300 pb-3">
-                <h4 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+            <div className="receipt-print-target bg-white text-slate-900 border border-dashed border-slate-300 rounded-[10px] px-7 py-6 text-xs">
+              <div className="text-center border-b border-dashed border-slate-300 pb-4">
+                <h4 className="font-display text-lg font-bold tracking-tight text-slate-900">
                   {settings.businessName}
                 </h4>
-                <p className="text-slate-500">{settings.address}</p>
-                <p className="text-slate-500">{settings.whatsapp}</p>
+                {settings.address && (
+                  <p className="text-[11px] text-slate-500 mt-1">{settings.address}</p>
+                )}
+                {settings.whatsapp && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">{settings.whatsapp}</p>
+                )}
               </div>
-              <div className="flex justify-between font-mono-num">
-                <span>No: {receiptSale.invoiceNo}</span>
-                <span>{formatDateID(receiptSale.saleDate)}</span>
+
+              <div className="pt-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-4 font-mono-num text-xs text-slate-900">
+                  <span>No: {receiptSale.invoiceNo}</span>
+                  <span className="shrink-0">{formatDateID(receiptSale.saleDate)}</span>
+                </div>
+                <div className="text-xs text-slate-500">
+                  Pelanggan: {receiptSale.customerName} · {receiptSale.paymentMethod}
+                </div>
               </div>
-              <div className="text-slate-600 dark:text-slate-400">
-                Pelanggan: {receiptSale.customerName} · {receiptSale.paymentMethod}
-              </div>
-              <div className="border-t border-b border-dashed border-slate-300 py-2.5 space-y-1.5">
+
+              <div className="border-t border-b border-dashed border-slate-300 my-3.5 py-3 space-y-2">
                 {receiptSale.items.map((i, idx) => (
-                  <div key={idx} className="flex justify-between gap-2">
-                    <span>
+                  <div key={idx} className="flex items-baseline justify-between gap-4 text-xs text-slate-900">
+                    <span className="min-w-0">
                       {i.name} × {i.qty}
                     </span>
-                    <span className="font-mono-num">{formatRp(i.subtotal)}</span>
+                    <span className="font-mono-num shrink-0">{formatRp(i.subtotal)}</span>
                   </div>
                 ))}
               </div>
-              <div className="space-y-1 font-mono-num">
-                <div className="flex justify-between"><span>Subtotal</span><span>{formatRp(receiptSale.subtotal)}</span></div>
-                {receiptSale.discount > 0 && <div className="flex justify-between"><span>Diskon</span><span>-{formatRp(receiptSale.discount)}</span></div>}
-                {receiptSale.tax > 0 && <div className="flex justify-between"><span>Pajak</span><span>{formatRp(receiptSale.tax)}</span></div>}
-                <div className="flex justify-between font-bold text-sm pt-1"><span>Total</span><span>{formatRp(receiptSale.total)}</span></div>
-                <div className="flex justify-between"><span>Dibayar</span><span>{formatRp(receiptSale.paidAmount)}</span></div>
-                {receiptSale.remaining > 0 && <div className="flex justify-between"><span>Sisa</span><span>{formatRp(receiptSale.remaining)}</span></div>}
+
+              <div className="space-y-1.5 font-mono-num text-xs text-slate-900">
+                <div className="flex items-baseline justify-between gap-4">
+                  <span>Subtotal</span>
+                  <span>{formatRp(receiptSale.subtotal)}</span>
+                </div>
+                {receiptSale.discount > 0 && (
+                  <div className="flex items-baseline justify-between gap-4">
+                    <span>Diskon</span>
+                    <span>-{formatRp(receiptSale.discount)}</span>
+                  </div>
+                )}
+                {receiptSale.tax > 0 && (
+                  <div className="flex items-baseline justify-between gap-4">
+                    <span>Pajak</span>
+                    <span>{formatRp(receiptSale.tax)}</span>
+                  </div>
+                )}
+                <div className="flex items-baseline justify-between gap-4 font-bold text-sm pt-1">
+                  <span>Total</span>
+                  <span>{formatRp(receiptSale.total)}</span>
+                </div>
+                <div className="flex items-baseline justify-between gap-4">
+                  <span>Dibayar</span>
+                  <span>{formatRp(receiptSale.paidAmount)}</span>
+                </div>
+                {receiptSale.remaining > 0 && (
+                  <div className="flex items-baseline justify-between gap-4">
+                    <span>Sisa</span>
+                    <span>{formatRp(receiptSale.remaining)}</span>
+                  </div>
+                )}
               </div>
-              <p className="text-center text-[11px] text-slate-500 pt-2">{settings.receiptFooter}</p>
+
+              {settings.receiptFooter && (
+                <p className="text-center text-[11px] text-slate-500 pt-5">
+                  {settings.receiptFooter}
+                </p>
+              )}
             </div>
+
             <div className="flex justify-end gap-2 no-print">
               <button type="button" onClick={() => setWaSale(receiptSale)} className={btnSecondary}>
                 <MessageCircle className="w-4 h-4 text-emerald-700" />
                 Kirim WA
               </button>
-              <button type="button" onClick={() => window.print()} className={btnPrimary}>
+              <button
+                type="button"
+                onClick={() => {
+                  document.body.classList.add('print-receipt-mode');
+                  const cleanup = () => {
+                    document.body.classList.remove('print-receipt-mode');
+                    window.removeEventListener('afterprint', cleanup);
+                  };
+                  window.addEventListener('afterprint', cleanup);
+                  window.setTimeout(() => {
+                    window.print();
+                    window.setTimeout(cleanup, 1200);
+                  }, 40);
+                }}
+                className={btnPrimary}
+              >
                 <Printer className="w-4 h-4" />
                 Cetak Struk
               </button>

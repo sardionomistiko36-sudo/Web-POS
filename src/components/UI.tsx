@@ -52,20 +52,32 @@ export function Modal({
   onClose,
   children,
   wide = false,
+  printable = false,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
+  printable?: boolean;
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4 no-print">
+    <div
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4 ${
+        printable ? 'print:static print:bg-white print:p-0 print:backdrop-blur-none' : 'no-print'
+      }`}
+    >
       <div
-        className={`w-full ${wide ? 'max-w-3xl' : 'max-w-xl'} max-h-[90vh] flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden`}
+        className={`w-full ${wide ? 'max-w-3xl' : 'max-w-xl'} max-h-[90vh] flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden ${
+          printable ? 'print:border-0 print:max-h-none print:overflow-visible print:bg-white' : ''
+        }`}
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        <div
+          className={`flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0 ${
+            printable ? 'no-print' : ''
+          }`}
+        >
           <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
           <button
             type="button"
@@ -76,7 +88,7 @@ export function Modal({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-6 overflow-y-auto">{children}</div>
+        <div className={`p-6 overflow-y-auto ${printable ? 'print:p-0 print:overflow-visible' : ''}`}>{children}</div>
       </div>
     </div>
   );
