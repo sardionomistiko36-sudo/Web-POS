@@ -10,6 +10,15 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'sardionomistiko36@guru.smk.belajar.id';
+export const SUPER_ADMIN_EMAILS = [
+  'sardionomistiko36@guru.smk.belajar.id',
+  'admin@admin.com',
+];
+
+export function isSuperAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return SUPER_ADMIN_EMAILS.includes(email.trim().toLowerCase());
+}
 
 export async function testConnection(): Promise<void> {
   try {

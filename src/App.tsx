@@ -25,8 +25,8 @@ import {
   X,
 } from 'lucide-react';
 import { onAuthStateChanged, sendEmailVerification, signOut, type User as FirebaseUser } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { auth, BOOTSTRAPPED_SUPER_ADMIN_EMAIL, db } from './lib/firebase.ts';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { auth, db, isSuperAdminEmail } from './lib/firebase.ts';
 import {
   listCollection,
   listMyLeaveRequests,
@@ -300,25 +300,42 @@ function WorkspaceApp() {
         active: true,
       };
 
-      if (!fbUser.emailVerified) {
+      const isBootstrap = isSuperAdminEmail(fbUser.email);
+      const isRootEmailPass = fbUser.email?.trim().toLowerCase() === 'admin@admin.com';
+
+      if (!fbUser.emailVerified && !isRootEmailPass) {
         // Keep user signed in with Firebase Auth info while awaiting email verification
         setProfile(baseProfile);
         setAuthReady(true);
         return;
       }
 
+      if (isRootEmailPass) {
+        setEmailVerified(true);
+      }
+
       try {
         const userRef = doc(db, 'users', fbUser.uid);
         const snap = await getDoc(userRef);
-        const isBootstrap =
-          fbUser.email?.toLowerCase() === BOOTSTRAPPED_SUPER_ADMIN_EMAIL.toLowerCase();
 
         let fbProfile: UserProfile;
         if (snap.exists()) {
           const data = snap.data() as Omit<UserProfile, 'id'>;
+          const shouldPromote = isBootstrap && (data.role !== 'super_admin' || data.active !== true);
+          if (shouldPromote) {
+            await updateDoc(userRef, {
+              role: 'super_admin',
+              active: true,
+              position: data.position || 'Super Admin',
+              updatedAt: serverTimestamp(),
+            }).catch(() => undefined);
+          }
           fbProfile = {
             id: snap.id,
             ...data,
+            role: shouldPromote ? 'super_admin' : data.role,
+            active: shouldPromote ? true : data.active,
+            position: shouldPromote ? data.position || 'Super Admin' : data.position,
             email: fbUser.email || data.email || '',
             displayName: data.displayName || baseProfile.displayName,
             photoUrl: data.photoUrl || baseProfile.photoUrl,
