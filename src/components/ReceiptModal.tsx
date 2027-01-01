@@ -24,6 +24,7 @@ export interface ReceiptData {
   paidAmount: number;
   remaining?: number;
   note?: string;
+  printLabel?: string;
 }
 
 export function triggerReceiptPrint() {
@@ -149,7 +150,12 @@ export function ReceiptModal({
             )}
             <button type="button" onClick={triggerReceiptPrint} className={btnPrimary}>
               <Printer className="w-4 h-4" />
-              Cetak Struk
+              {receipt.printLabel ||
+                (receipt.title?.toLowerCase().includes('struk')
+                  ? 'Cetak Struk'
+                  : receipt.title?.toLowerCase().includes('bukti')
+                    ? 'Cetak Bukti'
+                    : 'Cetak Nota')}
             </button>
           </div>
         </div>

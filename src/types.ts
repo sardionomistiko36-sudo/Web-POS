@@ -378,7 +378,7 @@ export interface AttendanceRecord {
   type: 'in' | 'out';
   timeLabel: string;
   status: 'present' | 'late' | 'manual_pending' | 'approved' | 'rejected';
-  method: 'ai_face' | 'manual';
+  method: 'ai_face' | 'manual' | 'qr_code';
   confidence?: number;
   livenessOk?: boolean;
   aiSummary?: string;

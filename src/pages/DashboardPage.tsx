@@ -14,10 +14,11 @@ import {
   Cell,
   Legend,
 } from 'recharts';
-import { Database, RefreshCw, ShoppingCart } from 'lucide-react';
+import { Database, Printer, RefreshCw, ShoppingCart } from 'lucide-react';
 import type {
   AttendanceRecord,
   CashAccount,
+  CompanySetting,
   Customer,
   Employee,
   FinancialTx,
@@ -32,9 +33,11 @@ import type {
 import { PHOTO_STATUS_LABELS } from '../types.ts';
 import { formatDateID, formatRp, todayISO } from '../lib/utils.ts';
 import { PageHeader, StatusText, btnPrimary, btnSecondary, inputCls, statusTone } from '../components/UI.tsx';
+import { ReceiptModal, type ReceiptData } from '../components/ReceiptModal.tsx';
 
 interface DashboardProps {
   user: UserProfile;
+  settings: CompanySetting;
   accounts: CashAccount[];
   transactions: FinancialTx[];
   sales: Sale[];
@@ -73,6 +76,7 @@ const CHART_COLORS = ['#4f46e5', '#0ea5e9', '#d97706', '#059669', '#64748b', '#d
 
 export function DashboardPage({
   user,
+  settings,
   accounts,
   transactions,
   sales,
@@ -94,6 +98,147 @@ export function DashboardPage({
   const [customTo, setCustomTo] = useState(today);
   const [seeding, setSeeding] = useState(false);
   const [recapFilter, setRecapFilter] = useState<RecapFilterKey>('all');
+  const [receiptData, setReceiptData] = useState<ReceiptData | null>(null);
+
+  const openReceiptForRow = (item: CombinedRecapRow) => {
+    if (item.unit === 'penjualan') {
+      const rawId = item.id.replace(/^sale-/, '');
+      const s = sales.find((x) => x.id === rawId);
+      if (s) {
+        setReceiptData({
+          title: 'Struk / Invoice Penjualan',
+          refNo: s.invoiceNo,
+          date: s.saleDate,
+          partyLabel: 'Pelanggan',
+          partyName: s.customerName,
+          metaText: s.paymentMethod,
+          items: s.items.map((i) => ({ label: `${i.name} × ${i.qty}`, amount: i.subtotal })),
+          subtotal: s.subtotal,
+          discount: s.discount,
+          tax: s.tax,
+          total: s.total,
+          paidLabel: 'Dibayar',
+          paidAmount: s.paidAmount,
+          remaining: s.remaining,
+        });
+        return;
+      }
+    }
+    if (item.unit === 'servis') {
+      const rawId = item.id.replace(/^srv-/, '');
+      const sv = serviceOrders.find((x) => x.id === rawId);
+      if (sv) {
+        setReceiptData({
+          title: 'Nota Jasa Servis',
+          refNo: sv.serviceNo,
+          date: sv.receivedDate,
+          partyLabel: 'Pelanggan',
+          partyName: sv.customerName,
+          metaText: sv.status,
+          items: [
+            {
+              label: `Servis ${sv.deviceType}${sv.brand ? ` ${sv.brand}` : ''}${sv.model ? ` ${sv.model}` : ''}`,
+              amount: (sv.laborCost ?? 0) > 0 || (sv.partsCost ?? 0) > 0 ? sv.laborCost ?? 0 : sv.totalCost,
+            },
+            ...((sv.partsCost ?? 0) > 0
+              ? [{ label: 'Sparepart / Komponen', amount: sv.partsCost ?? 0 }]
+              : []),
+          ],
+          subtotal: sv.totalCost,
+          total: sv.totalCost,
+          paidLabel: sv.remaining > 0 ? 'DP / Dibayar' : 'Dibayar',
+          paidAmount: sv.dp,
+          remaining: sv.remaining,
+          note: sv.diagnosis || sv.complaint || undefined,
+        });
+        return;
+      }
+    }
+    if (item.unit === 'percetakan') {
+      const rawId = item.id.replace(/^ctk-/, '');
+      const p = printOrders.find((x) => x.id === rawId);
+      if (p) {
+        setReceiptData({
+          title: 'Nota Pesanan Percetakan',
+          refNo: p.orderNo,
+          date: p.orderDate,
+          partyLabel: 'Pelanggan',
+          partyName: p.customerName,
+          metaText: p.status,
+          items: [
+            {
+              label: `${p.serviceType}${p.size ? ` (${p.size})` : ''} × ${p.qty}`,
+              amount: p.total,
+            },
+          ],
+          subtotal: p.total,
+          total: p.total,
+          paidLabel: p.remaining > 0 ? 'DP / Dibayar' : 'Dibayar',
+          paidAmount: p.dp,
+          remaining: p.remaining,
+          note: p.notes || undefined,
+        });
+        return;
+      }
+    }
+    if (item.unit === 'fotografi') {
+      const rawId = item.id.replace(/^fto-/, '');
+      const b = photoBookings.find((x) => x.id === rawId);
+      if (b) {
+        setReceiptData({
+          title: 'Nota Booking Foto',
+          refNo: b.bookingNo,
+          date: b.shootDate,
+          partyLabel: 'Pelanggan',
+          partyName: b.customerName,
+          metaText: `${b.shootTime} · ${PHOTO_STATUS_LABELS[b.status]}`,
+          items: [
+            {
+              label: `${b.packageName}${b.studio ? ` (${b.studio})` : ''}`,
+              amount: b.price,
+            },
+          ],
+          subtotal: b.price,
+          total: b.price,
+          paidLabel: b.remaining > 0 ? 'DP / Dibayar' : 'Dibayar',
+          paidAmount: b.dp,
+          remaining: b.remaining,
+          note: b.notes || undefined,
+        });
+        return;
+      }
+    }
+    setReceiptData({
+      title: `Nota ${item.unitLabel}`,
+      refNo: item.docNo,
+      date: item.date,
+      partyLabel: 'Pelanggan',
+      partyName: item.customerName,
+      metaText: item.statusLabel,
+      items: [{ label: item.description, amount: item.total }],
+      subtotal: item.total,
+      total: item.total,
+      paidLabel: item.remaining > 0 ? 'DP / Dibayar' : 'Dibayar',
+      paidAmount: item.paid,
+      remaining: item.remaining,
+    });
+  };
+
+  const openReceiptForTx = (tx: FinancialTx) => {
+    setReceiptData({
+      title: tx.type === 'income' ? 'Bukti Penerimaan Kas' : tx.type === 'expense' ? 'Bukti Pengeluaran Kas' : 'Bukti Transfer Kas',
+      refNo: tx.txNumber,
+      date: tx.txDate,
+      partyLabel: tx.type === 'income' ? 'Diterima dari' : 'Dibayarkan kepada',
+      partyName: tx.partyName || '-',
+      metaText: tx.paymentMethod,
+      items: [{ label: tx.description ? `${tx.category} — ${tx.description}` : tx.category, amount: tx.amount }],
+      subtotal: tx.amount,
+      total: tx.amount,
+      paidLabel: tx.status === 'void' ? 'Status' : 'Dibayar',
+      paidAmount: tx.amount,
+    });
+  };
 
   const isAdmin = user.role === 'super_admin' || user.role === 'admin';
   const isEmpty =
@@ -975,13 +1120,14 @@ export function DashboardPage({
                 <th className="py-3 px-4 font-medium">Pelanggan · Keterangan</th>
                 <th className="py-3 px-4 font-medium">Status</th>
                 <th className="py-3 px-4 font-medium text-right">Dibayar</th>
-                <th className="py-3 px-5 font-medium text-right">Total</th>
+                <th className="py-3 px-4 font-medium text-right">Total</th>
+                <th className="py-3 px-5 font-medium text-right no-print">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filteredCombinedEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-xs text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-xs text-slate-400">
                     Belum ada transaksi pada periode &amp; kategori ini.
                   </td>
                 </tr>
@@ -1011,13 +1157,23 @@ export function DashboardPage({
                     <td className="py-3 px-4 text-right font-mono-num text-xs text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                       {formatRp(item.paid)}
                     </td>
-                    <td className="py-3 px-5 text-right font-mono-num text-xs font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                    <td className="py-3 px-4 text-right font-mono-num text-xs font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                       {formatRp(item.total)}
                       {item.remaining > 0 && (
                         <p className="text-[10px] font-normal text-amber-700 dark:text-amber-400">
                           Sisa {formatRp(item.remaining)}
                         </p>
                       )}
+                    </td>
+                    <td className="py-3 px-5 text-right no-print">
+                      <button
+                        type="button"
+                        onClick={() => openReceiptForRow(item)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        {item.unit === 'penjualan' ? 'Cetak Struk' : 'Cetak Nota'}
+                      </button>
                     </td>
                   </tr>
                 ))
@@ -1033,9 +1189,10 @@ export function DashboardPage({
                   <td className="py-3 px-4 text-right font-mono-num text-xs font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                     {formatRp(filteredRecapTotals.paid)}
                   </td>
-                  <td className="py-3 px-5 text-right font-mono-num text-sm font-bold text-indigo-700 dark:text-indigo-400 whitespace-nowrap">
+                  <td className="py-3 px-4 text-right font-mono-num text-sm font-bold text-indigo-700 dark:text-indigo-400 whitespace-nowrap">
                     {formatRp(filteredRecapTotals.total)}
                   </td>
+                  <td className="py-3 px-5 no-print" />
                 </tr>
               </tfoot>
             )}
@@ -1065,13 +1222,14 @@ export function DashboardPage({
                 <th className="py-3 px-4 font-medium">Tanggal</th>
                 <th className="py-3 px-4 font-medium">Kategori · Pihak</th>
                 <th className="py-3 px-4 font-medium">Status</th>
-                <th className="py-3 px-5 font-medium text-right">Nominal</th>
+                <th className="py-3 px-4 font-medium text-right">Nominal</th>
+                <th className="py-3 px-5 font-medium text-right no-print">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {recentTx.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-xs text-slate-400">
+                  <td colSpan={6} className="py-8 text-center text-xs text-slate-400">
                     Belum ada transaksi tercatat.
                   </td>
                 </tr>
@@ -1099,7 +1257,7 @@ export function DashboardPage({
                       />
                     </td>
                     <td
-                      className={`py-3 px-5 text-right font-mono-num text-xs font-semibold whitespace-nowrap ${
+                      className={`py-3 px-4 text-right font-mono-num text-xs font-semibold whitespace-nowrap ${
                         tx.type === 'income'
                           ? 'text-emerald-700 dark:text-emerald-400'
                           : tx.type === 'expense'
@@ -1110,6 +1268,16 @@ export function DashboardPage({
                       {tx.type === 'income' ? '+' : tx.type === 'expense' ? '-' : ''}
                       {formatRp(tx.amount)}
                     </td>
+                    <td className="py-3 px-5 text-right no-print">
+                      <button
+                        type="button"
+                        onClick={() => openReceiptForTx(tx)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        Cetak Nota
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}
@@ -1117,6 +1285,13 @@ export function DashboardPage({
           </table>
         </div>
       </div>
+
+      <ReceiptModal
+        open={Boolean(receiptData)}
+        receipt={receiptData}
+        settings={settings}
+        onClose={() => setReceiptData(null)}
+      />
     </div>
   );
 }

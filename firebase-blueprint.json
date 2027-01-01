@@ -365,7 +365,7 @@
         "type": { "type": "string", "enum": ["in", "out"] },
         "timeLabel": { "type": "string", "maxLength": 16 },
         "status": { "type": "string", "enum": ["present", "late", "manual_pending", "approved", "rejected"] },
-        "method": { "type": "string", "enum": ["ai_face", "manual"] },
+        "method": { "type": "string", "enum": ["ai_face", "manual", "qr_code"] },
         "confidence": { "type": "number" },
         "livenessOk": { "type": "boolean" },
         "aiSummary": { "type": "string", "maxLength": 300 },

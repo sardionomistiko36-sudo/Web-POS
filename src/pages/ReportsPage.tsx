@@ -3,6 +3,7 @@ import { Download } from 'lucide-react';
 import type {
   AttendanceRecord,
   Customer,
+  Employee,
   FinancialTx,
   PayrollRecord,
   PhotoBooking,
@@ -53,6 +54,7 @@ export function ReportsPage({
   products,
   customers,
   suppliers,
+  employees,
   attendance,
   payrolls,
 }: {
@@ -64,6 +66,7 @@ export function ReportsPage({
   products: Product[];
   customers: Customer[];
   suppliers: Supplier[];
+  employees: Employee[];
   attendance: AttendanceRecord[];
   payrolls: PayrollRecord[];
 }) {
@@ -256,10 +259,27 @@ export function ReportsPage({
         };
       }
       case 'absensi': {
-        const list = attendance.filter((a) => inRange(a.date));
+        const empMap = new Map(employees.map((e) => [e.id, e]));
+        const list = attendance
+          .filter((a) => inRange(a.date))
+          .sort((a, b) => `${b.date} ${b.timeLabel}`.localeCompare(`${a.date} ${a.timeLabel}`));
         return {
-          headers: ['Tanggal', 'Jam', 'Karyawan', 'Jenis', 'Metode', 'Status'],
-          rows: list.map((a) => [a.date, a.timeLabel, a.employeeName, a.type, a.method, a.status]),
+          headers: ['Tanggal', 'Jam', 'Kode', 'Karyawan', 'Jabatan', 'Jenis', 'Metode', 'Skor AI (%)', 'Foto', 'Status'],
+          rows: list.map((a) => {
+            const emp = empMap.get(a.employeeId);
+            return [
+              a.date,
+              a.timeLabel,
+              emp?.employeeNo || '-',
+              emp?.name || a.employeeName,
+              emp?.position || '-',
+              a.type === 'in' ? 'Masuk' : 'Pulang',
+              a.method === 'ai_face' ? 'AI Wajah' : a.method === 'qr_code' ? 'QR Code' : 'Manual',
+              a.method === 'ai_face' ? Math.round(a.confidence || 0) : '-',
+              a.photoData ? 'Tersimpan' : 'Tidak Ada',
+              a.status,
+            ];
+          }),
         };
       }
       case 'gaji': {
@@ -270,7 +290,7 @@ export function ReportsPage({
         };
       }
     }
-  }, [report, from, to, transactions, sales, printOrders, serviceOrders, photoBookings, products, customers, suppliers, attendance, payrolls]);
+  }, [report, from, to, transactions, sales, printOrders, serviceOrders, photoBookings, products, customers, suppliers, employees, attendance, payrolls]);
 
   const handleExport = () => {
     exportToCsv(`laporan-${report}-${todayISO()}`, table.headers, table.rows);

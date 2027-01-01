@@ -28,6 +28,12 @@ import { onAuthStateChanged, sendEmailVerification, signOut, type User as Fireba
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, isSuperAdminEmail } from './lib/firebase.ts';
 import {
+  captureQrParamsFromUrl,
+  clearPendingQrParams,
+  readPendingQrParams,
+  type QrPayloadInfo,
+} from './lib/qrAttendance.ts';
+import {
   listCollection,
   listMyLeaveRequests,
   loadCompanySettings,
@@ -121,7 +127,12 @@ function WorkspaceApp() {
   const [checkingVerify, setCheckingVerify] = useState(false);
   const [resendingVerify, setResendingVerify] = useState(false);
   const authTokenRef = useRef('');
-  const [activeTab, setActiveTab] = useState<NavKey>('dashboard');
+  const [pendingQrLink, setPendingQrLink] = useState<QrPayloadInfo | null>(
+    () => captureQrParamsFromUrl() || readPendingQrParams()
+  );
+  const [activeTab, setActiveTab] = useState<NavKey>(() =>
+    captureQrParamsFromUrl() || readPendingQrParams() ? 'absensi' : 'dashboard'
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem('kt_theme') === 'dark');
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -159,6 +170,12 @@ function WorkspaceApp() {
     document.documentElement.classList.toggle('dark', dark);
     localStorage.setItem('kt_theme', dark ? 'dark' : 'light');
   }, [dark]);
+
+  useEffect(() => {
+    if (profile && pendingQrLink) {
+      setActiveTab('absensi');
+    }
+  }, [profile, pendingQrLink]);
 
   const getAuthHeader = useCallback(async (): Promise<Record<string, string>> => {
     if (authTokenRef.current) {
@@ -238,7 +255,7 @@ function WorkspaceApp() {
         listCollection<PhotoBooking>('photoBookings', 150).catch(() => []),
         listCollection<PhotoPackage>('photoPackages', 100).catch(() => []),
         listCollection<Employee>('employees', 100).catch(() => []),
-        listCollection<AttendanceRecord>('attendance', 200).catch(() => []),
+        listCollection<AttendanceRecord>('attendance', 300).catch(() => []),
         isAdmin ? listCollection<LeaveRequest>('leaveRequests', 100).catch(() => []) : listMyLeaveRequests(u.uid).catch(() => []),
         listCollection<WaLog>('waLogs', 100).catch(() => []),
       ]);
@@ -630,6 +647,7 @@ function WorkspaceApp() {
           {activeTab === 'dashboard' && (
             <DashboardPage
               user={profile}
+              settings={settings}
               accounts={accounts}
               transactions={transactions}
               sales={sales}
@@ -709,6 +727,11 @@ function WorkspaceApp() {
               faceSamples={faceSamples}
               attendance={attendance}
               leaves={leaves}
+              initialQrLink={pendingQrLink}
+              onClearInitialQrLink={() => {
+                clearPendingQrParams();
+                setPendingQrLink(null);
+              }}
               onReload={refresh}
               notify={notify}
             />
@@ -719,6 +742,7 @@ function WorkspaceApp() {
               settings={settings}
               employees={employees}
               faceSamples={faceSamples}
+              attendance={attendance}
               payrolls={payrolls}
               accounts={accounts}
               onReload={refresh}
@@ -741,6 +765,7 @@ function WorkspaceApp() {
               products={products}
               customers={customers}
               suppliers={suppliers}
+              employees={employees}
               attendance={attendance}
               payrolls={payrolls}
             />

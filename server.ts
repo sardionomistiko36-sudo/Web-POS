@@ -582,7 +582,7 @@ app.post('/api/ai/inspect-face', async (req, res) => {
       store: false,
     });
 
-    const rawText = interaction.output_text?.trim() || '{}';
+    const rawText = (interaction.output_text || '{}').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
     const result = JSON.parse(rawText);
     res.json(result);
   } catch (err) {
@@ -665,7 +665,7 @@ app.post('/api/ai/verify-face', async (req, res) => {
       store: false,
     });
 
-    const rawText = interaction.output_text?.trim() || '{}';
+    const rawText = (interaction.output_text || '{}').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
     const result = JSON.parse(rawText);
     res.json(result);
   } catch (err) {
@@ -775,7 +775,7 @@ app.post('/api/ai/identify-face', async (req, res) => {
       store: false,
     });
 
-    const rawText = interaction.output_text?.trim() || '{}';
+    const rawText = (interaction.output_text || '{}').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
     const result = JSON.parse(rawText) as {
       faceDetected?: boolean;
       livenessOk?: boolean;

@@ -414,8 +414,14 @@ export function SalesPosPage({
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          <button type="button" onClick={() => setReceiptSale(s)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Lihat Struk">
+                          <button
+                            type="button"
+                            onClick={() => setReceiptSale(s)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
+                            title="Cetak Struk Penjualan"
+                          >
                             <Printer className="w-3.5 h-3.5" />
+                            Cetak Struk
                           </button>
                           {s.customerPhone && (
                             <button type="button" onClick={() => setWaSale(s)} className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer" title="Kirim WA">

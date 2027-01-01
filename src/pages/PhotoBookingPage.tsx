@@ -619,7 +619,15 @@ export function PhotoBookingPage({
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1">
                           <button type="button" onClick={() => openEdit(b)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Detail / Edit"><Edit3 className="w-3.5 h-3.5" /></button>
-                          <button type="button" onClick={() => setReceiptItem(b)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Cetak Nota"><Printer className="w-3.5 h-3.5" /></button>
+                          <button
+                            type="button"
+                            onClick={() => setReceiptItem(b)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
+                            title="Cetak Nota Booking Foto"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            Cetak Nota
+                          </button>
                           <button type="button" onClick={() => setWaItem(b)} className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer" title="WhatsApp"><MessageCircle className="w-3.5 h-3.5" /></button>
                         </div>
                       </td>
@@ -882,7 +890,17 @@ export function PhotoBookingPage({
           <Field label="Catatan Khusus">
             <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} className={inputCls} />
           </Field>
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+          <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+            {editing && (
+              <button
+                type="button"
+                onClick={() => setReceiptItem(editing)}
+                className={btnSecondary}
+              >
+                <Printer className="w-4 h-4" />
+                Cetak Nota
+              </button>
+            )}
             <button type="button" onClick={() => setModalOpen(false)} className={btnSecondary}>Batal</button>
             <button type="submit" disabled={saving} className={btnPrimary}>{saving ? 'Menyimpan...' : 'Simpan Jadwal'}</button>
           </div>

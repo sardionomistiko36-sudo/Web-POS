@@ -342,8 +342,14 @@ export function PrintOrdersPage({
                         <button type="button" onClick={() => openDetail(o)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Detail & Update">
                           <Eye className="w-3.5 h-3.5" />
                         </button>
-                        <button type="button" onClick={() => setReceiptOrder(o)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Cetak Nota">
+                        <button
+                          type="button"
+                          onClick={() => setReceiptOrder(o)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
+                          title="Cetak Nota Percetakan"
+                        >
                           <Printer className="w-3.5 h-3.5" />
+                          Cetak Nota
                         </button>
                         <button type="button" onClick={() => setWaOrder(o)} className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer" title="WhatsApp">
                           <MessageCircle className="w-3.5 h-3.5" />

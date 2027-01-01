@@ -363,7 +363,7 @@ service cloud.firestore {
         && data.type in ['in', 'out']
         && isStr(data.timeLabel, 16)
         && data.status in ['present', 'late', 'manual_pending', 'approved', 'rejected']
-        && data.method in ['ai_face', 'manual']
+        && data.method in ['ai_face', 'manual', 'qr_code']
         && isOptNum(data, 'confidence')
         && (!( 'livenessOk' in data) || data.livenessOk is bool)
         && isOptStr(data, 'aiSummary', 300)

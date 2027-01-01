@@ -125,6 +125,21 @@ export function captureVideoFrame(video: HTMLVideoElement, maxDim = 560, quality
   return canvas.toDataURL('image/jpeg', quality);
 }
 
+export function captureSafeVideoFrame(video: HTMLVideoElement, maxChars = 170000): string {
+  const attempts: Array<[number, number]> = [
+    [480, 0.58],
+    [420, 0.5],
+    [360, 0.44],
+    [300, 0.38],
+  ];
+  let last = '';
+  for (const [dim, q] of attempts) {
+    last = captureVideoFrame(video, dim, q);
+    if (last && last.length <= maxChars) return last;
+  }
+  return last.length <= maxChars ? last : '';
+}
+
 export function safeId(prefix = 'doc'): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }

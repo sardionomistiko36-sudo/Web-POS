@@ -1,16 +1,18 @@
 import { useState } from 'react';
-import { Camera, Edit3, FileText, Plus, Printer, ShieldCheck } from 'lucide-react';
-import type { CashAccount, CompanySetting, Employee, FaceSample, PayrollRecord, UserProfile } from '../types.ts';
+import { Camera, Clock, Edit3, FileText, Image as ImageIcon, Plus, Printer, QrCode, ShieldCheck } from 'lucide-react';
+import type { AttendanceRecord, CashAccount, CompanySetting, Employee, FaceSample, PayrollRecord, UserProfile } from '../types.ts';
 import { createRecord, recordCashTransaction, removeRecord, updateRecord, writeAuditLog } from '../lib/db.ts';
 import { currentMonthISO, formatDateID, formatRp, genDocNo, safeId, todayISO } from '../lib/utils.ts';
 import { Field, Modal, PageHeader, StatusText, btnPrimary, btnSecondary, inputCls, statusTone } from '../components/UI.tsx';
 import { EmployeeFaceCapture, type PendingFaceSample } from '../components/EmployeeFaceCapture.tsx';
+import { EmployeeQrModal } from '../components/EmployeeQrModal.tsx';
 
 interface EmpProps {
   user: UserProfile;
   settings: CompanySetting;
   employees: Employee[];
   faceSamples: FaceSample[];
+  attendance: AttendanceRecord[];
   payrolls: PayrollRecord[];
   accounts: CashAccount[];
   onReload: () => Promise<void>;
@@ -22,6 +24,7 @@ export function EmployeesPage({
   settings,
   employees,
   faceSamples,
+  attendance,
   payrolls,
   accounts,
   onReload,
@@ -29,9 +32,11 @@ export function EmployeesPage({
 }: EmpProps) {
   const [tab, setTab] = useState<'list' | 'payroll'>('list');
   const [modalOpen, setModalOpen] = useState(false);
-  const [modalTab, setModalTab] = useState<'info' | 'face'>('info');
+  const [modalTab, setModalTab] = useState<'info' | 'face' | 'attendance'>('info');
   const [editing, setEditing] = useState<Employee | null>(null);
   const [slip, setSlip] = useState<PayrollRecord | null>(null);
+  const [previewAtt, setPreviewAtt] = useState<AttendanceRecord | null>(null);
+  const [qrEmp, setQrEmp] = useState<Employee | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [name, setName] = useState('');
@@ -51,6 +56,11 @@ export function EmployeesPage({
 
   const isAdmin = user.role === 'super_admin' || user.role === 'admin';
   const editingSamples = editing ? faceSamples.filter((s) => s.employeeId === editing.id) : [];
+  const editingLogs = editing
+    ? attendance
+        .filter((a) => a.employeeId === editing.id)
+        .sort((a, b) => `${b.date} ${b.timeLabel}`.localeCompare(`${a.date} ${a.timeLabel}`))
+    : [];
 
   const openNew = () => {
     setEditing(null);
@@ -62,9 +72,9 @@ export function EmployeesPage({
     setModalOpen(true);
   };
 
-  const openEdit = (e: Employee, openFaceTab = false) => {
+  const openEdit = (e: Employee, initialTab: 'info' | 'face' | 'attendance' = 'info') => {
     setEditing(e);
-    setModalTab(openFaceTab ? 'face' : 'info');
+    setModalTab(initialTab);
     setName(e.name); setPhone(e.phone); setAddress(e.address || '');
     setPosition(e.position); setDepartment(e.department); setJoinDate(e.joinDate || todayISO());
     setStatus(e.status); setBaseSalary(String(e.baseSalary));
@@ -290,18 +300,26 @@ export function EmployeesPage({
                   <th className="py-3 px-4 font-medium">Jabatan · Bagian</th>
                   <th className="py-3 px-4 font-medium">Status</th>
                   <th className="py-3 px-4 font-medium">Biometrik</th>
+                  <th className="py-3 px-4 font-medium">Rekap Absensi</th>
                   <th className="py-3 px-4 font-medium text-right">Take Home Pay</th>
                   <th className="py-3 px-4 font-medium text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {employees.length === 0 ? (
-                  <tr><td colSpan={6} className="py-10 text-center text-xs text-slate-400">Belum ada data karyawan.</td></tr>
+                  <tr><td colSpan={7} className="py-10 text-center text-xs text-slate-400">Belum ada data karyawan.</td></tr>
                 ) : (
                   employees.map((e) => {
                     const net = e.baseSalary + (e.allowance || 0) + (e.bonus || 0) + (e.overtimePay || 0) - (e.deduction || 0);
                     const empSamples = faceSamples.filter((s) => s.employeeId === e.id);
-                    const thumb = empSamples[0]?.imageData;
+                    const empLogs = attendance
+                      .filter((a) => a.employeeId === e.id && a.status !== 'rejected')
+                      .sort((a, b) => `${b.date} ${b.timeLabel}`.localeCompare(`${a.date} ${a.timeLabel}`));
+                    const empPresent = empLogs.filter((a) => a.type === 'in' && (a.status === 'present' || a.status === 'approved')).length;
+                    const empLate = empLogs.filter((a) => a.type === 'in' && a.status === 'late').length;
+                    const empPhotos = empLogs.filter((a) => Boolean(a.photoData)).length;
+                    const latestLog = empLogs[0];
+                    const thumb = empSamples[0]?.imageData || latestLog?.photoData;
                     return (
                       <tr key={e.id}>
                         <td className="py-3 px-4">
@@ -336,20 +354,44 @@ export function EmployeesPage({
                             tone={e.faceRegistered || empSamples.length > 0 ? 'success' : 'neutral'}
                           />
                         </td>
+                        <td className="py-3 px-4 text-xs">
+                          <p className="font-mono-num text-slate-800 dark:text-slate-200">
+                            Hadir {empPresent} · Telat {empLate} · Foto {empPhotos}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {latestLog ? `Terakhir: ${formatDateID(latestLog.date)} ${latestLog.timeLabel}` : 'Belum ada absensi'}
+                          </p>
+                        </td>
                         <td className="py-3 px-4 text-right font-mono-num text-xs font-semibold">{formatRp(net)}</td>
                         <td className="py-3 px-4 text-right">
                           {isAdmin && (
                             <div className="inline-flex gap-1">
                               <button
                                 type="button"
-                                onClick={() => openEdit(e, true)}
+                                onClick={() => setQrEmp(e)}
+                                title="Kartu QR Code Absensi"
+                                className="p-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                              >
+                                <QrCode className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(e, 'face')}
                                 title="Deteksi Wajah AI"
                                 className="p-1.5 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded cursor-pointer"
                               >
                                 <Camera className="w-3.5 h-3.5" />
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(e, 'attendance')}
+                                title="Riwayat Absensi & Foto"
+                                className="p-1.5 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded cursor-pointer"
+                              >
+                                <Clock className="w-3.5 h-3.5" />
+                              </button>
                               <button type="button" onClick={() => handlePaySalary(e)} title="Buat & Bayar Slip Gaji" className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"><FileText className="w-3.5 h-3.5" /></button>
-                              <button type="button" onClick={() => openEdit(e, false)} title="Edit" className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"><Edit3 className="w-3.5 h-3.5" /></button>
+                              <button type="button" onClick={() => openEdit(e, 'info')} title="Edit" className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"><Edit3 className="w-3.5 h-3.5" /></button>
                             </div>
                           )}
                         </td>
@@ -425,6 +467,20 @@ export function EmployeesPage({
                 </span>
               )}
             </button>
+            {editing && (
+              <button
+                type="button"
+                onClick={() => setModalTab('attendance')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                  modalTab === 'attendance'
+                    ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-400'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                Riwayat Absensi &amp; Foto ({editingLogs.length})
+              </button>
+            )}
           </div>
 
           {modalTab === 'info' ? (
@@ -477,7 +533,7 @@ export function EmployeesPage({
                 </button>
               </div>
             </div>
-          ) : (
+          ) : modalTab === 'face' ? (
             <EmployeeFaceCapture
               employeeName={name}
               existingSamples={editingSamples}
@@ -488,15 +544,95 @@ export function EmployeesPage({
               onDeleteExisting={editing ? handleDeleteFaceSample : undefined}
               disabled={saving}
             />
+          ) : (
+            <div className="space-y-3">
+              {editingLogs.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-400">
+                  Belum ada catatan absensi untuk {editing?.name}.
+                </p>
+              ) : (
+                <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
+                  {editingLogs.map((a) => (
+                    <div key={a.id} className="flex items-center gap-3 p-3">
+                      {a.photoData ? (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewAtt(a)}
+                          className="w-12 h-12 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0 cursor-pointer"
+                        >
+                          <img
+                            src={a.photoData}
+                            alt={a.employeeName}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ) : (
+                        <div className="w-12 h-12 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
+                          <ImageIcon className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1 text-xs">
+                        <p className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
+                          {formatDateID(a.date)} · {a.timeLabel}{' '}
+                          <span className="font-sans font-normal text-slate-500">
+                            ({a.type === 'in' ? 'Masuk' : 'Pulang'})
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {a.method === 'ai_face'
+                            ? `AI Wajah (${Math.round(a.confidence || 0)}%)`
+                            : a.method === 'qr_code'
+                              ? 'QR Code'
+                              : 'Manual'}
+                          {a.gpsLat || a.gpsLng ? ` · GPS ${a.gpsLat}, ${a.gpsLng}` : ''}
+                        </p>
+                      </div>
+                      <StatusText label={a.status} tone={statusTone(a.status)} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <button type="button" onClick={() => setModalOpen(false)} className={btnSecondary}>Batal</button>
-            <button type="submit" disabled={saving} className={btnPrimary}>
-              {saving ? 'Menyimpan...' : pendingFace ? 'Simpan Karyawan & Wajah AI' : 'Simpan'}
+            <button type="button" onClick={() => setModalOpen(false)} className={btnSecondary}>
+              {modalTab === 'attendance' ? 'Tutup' : 'Batal'}
             </button>
+            {modalTab !== 'attendance' && (
+              <button type="submit" disabled={saving} className={btnPrimary}>
+                {saving ? 'Menyimpan...' : pendingFace ? 'Simpan Karyawan & Wajah AI' : 'Simpan'}
+              </button>
+            )}
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(previewAtt)}
+        title={previewAtt ? `Foto Absensi · ${previewAtt.employeeName}` : 'Foto Absensi'}
+        onClose={() => setPreviewAtt(null)}
+      >
+        {previewAtt && (
+          <div className="space-y-3 text-xs">
+            {previewAtt.photoData && (
+              <img
+                src={previewAtt.photoData}
+                alt={previewAtt.employeeName}
+                referrerPolicy="no-referrer"
+                className="w-full max-h-96 object-contain rounded-lg bg-slate-950 border border-slate-200 dark:border-slate-700"
+              />
+            )}
+            <div className="flex items-center justify-between">
+              <span className="font-mono-num font-semibold">
+                {formatDateID(previewAtt.date)} · {previewAtt.timeLabel} ({previewAtt.type === 'in' ? 'Masuk' : 'Pulang'})
+              </span>
+              <StatusText label={previewAtt.status} tone={statusTone(previewAtt.status)} />
+            </div>
+            {previewAtt.aiSummary && <p className="text-slate-600 dark:text-slate-300">{previewAtt.aiSummary}</p>}
+          </div>
+        )}
       </Modal>
 
       <Modal open={Boolean(slip)} title="Slip Gaji Karyawan" onClose={() => setSlip(null)}>
@@ -525,6 +661,13 @@ export function EmployeesPage({
           </div>
         )}
       </Modal>
+      <EmployeeQrModal
+        open={Boolean(qrEmp)}
+        employee={qrEmp}
+        settings={settings}
+        onClose={() => setQrEmp(null)}
+        notify={notify}
+      />
     </div>
   );
 }
