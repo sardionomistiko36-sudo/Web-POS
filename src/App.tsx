@@ -5,9 +5,9 @@ import {
   FileBarChart2,
   Layers,
   LayoutDashboard,
-  Link2,
   Loader2,
   LogOut,
+  Mail,
   Menu,
   MessageCircle,
   Moon,
@@ -24,9 +24,9 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { onAuthStateChanged, sendEmailVerification, signOut, type User as FirebaseUser } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { auth, BOOTSTRAPPED_SUPER_ADMIN_EMAIL, db, googleProvider } from './lib/firebase.ts';
+import { auth, BOOTSTRAPPED_SUPER_ADMIN_EMAIL, db } from './lib/firebase.ts';
 import {
   listCollection,
   listMyLeaveRequests,
@@ -61,6 +61,7 @@ import type {
 import { DEFAULT_WA_TEMPLATES, ROLE_LABELS } from './types.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ToastBanner } from './components/UI.tsx';
+import { LoginPage } from './pages/LoginPage.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { FinancePage } from './pages/FinancePage.tsx';
 import { SalesPosPage } from './pages/SalesPosPage.tsx';
@@ -112,23 +113,13 @@ const INITIAL_SETTINGS: CompanySetting = {
   waTemplates: DEFAULT_WA_TEMPLATES,
 };
 
-const DEFAULT_ADMIN_PROFILE: UserProfile = {
-  id: 'admin_local',
-  uid: 'admin_local',
-  username: 'admin',
-  email: BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
-  displayName: 'Administrator Utama',
-  photoUrl: '/src/assets/images/avatar_owner_default_1798735259755.jpg',
-  phone: '',
-  position: 'Pemilik Usaha',
-  role: 'super_admin',
-  active: true,
-};
-
 function WorkspaceApp() {
-  const [profile, setProfile] = useState<UserProfile>(DEFAULT_ADMIN_PROFILE);
+  const [authReady, setAuthReady] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
   const [firebaseLinked, setFirebaseLinked] = useState(false);
-  const [linkingGoogle, setLinkingGoogle] = useState(false);
+  const [emailVerified, setEmailVerified] = useState(true);
+  const [checkingVerify, setCheckingVerify] = useState(false);
+  const [resendingVerify, setResendingVerify] = useState(false);
   const authTokenRef = useRef('');
   const [activeTab, setActiveTab] = useState<NavKey>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -291,11 +282,28 @@ function WorkspaceApp() {
     [syncCredentialsToServer]
   );
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      setFirebaseLinked(Boolean(fbUser));
-      if (!fbUser) {
-        setProfile(DEFAULT_ADMIN_PROFILE);
+  const syncFirebaseUser = useCallback(
+    async (fbUser: FirebaseUser) => {
+      setFirebaseLinked(true);
+      setEmailVerified(Boolean(fbUser.emailVerified));
+
+      // Always reflect identity directly from Firebase Auth
+      const baseProfile: UserProfile = {
+        id: fbUser.uid,
+        uid: fbUser.uid,
+        email: fbUser.email || '',
+        displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Pengguna',
+        photoUrl: fbUser.photoURL || '/src/assets/images/avatar_owner_default_1798735259755.jpg',
+        phone: fbUser.phoneNumber || '',
+        position: 'Staf',
+        role: 'viewer',
+        active: true,
+      };
+
+      if (!fbUser.emailVerified) {
+        // Keep user signed in with Firebase Auth info while awaiting email verification
+        setProfile(baseProfile);
+        setAuthReady(true);
         return;
       }
 
@@ -303,72 +311,100 @@ function WorkspaceApp() {
         const userRef = doc(db, 'users', fbUser.uid);
         const snap = await getDoc(userRef);
         const isBootstrap =
-          fbUser.emailVerified &&
           fbUser.email?.toLowerCase() === BOOTSTRAPPED_SUPER_ADMIN_EMAIL.toLowerCase();
 
         let fbProfile: UserProfile;
         if (snap.exists()) {
-          fbProfile = { id: snap.id, ...(snap.data() as Omit<UserProfile, 'id'>) };
+          const data = snap.data() as Omit<UserProfile, 'id'>;
+          fbProfile = {
+            id: snap.id,
+            ...data,
+            email: fbUser.email || data.email || '',
+            displayName: data.displayName || baseProfile.displayName,
+            photoUrl: data.photoUrl || baseProfile.photoUrl,
+          };
         } else {
           fbProfile = {
-            id: fbUser.uid,
-            uid: fbUser.uid,
-            email: fbUser.email || '',
-            displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Pengguna',
-            photoUrl: fbUser.photoURL || '/src/assets/images/avatar_owner_default_1798735259755.jpg',
-            phone: '',
+            ...baseProfile,
             position: isBootstrap ? 'Pemilik Usaha' : 'Staf',
             role: isBootstrap ? 'super_admin' : 'viewer',
-            active: true,
           };
           await setDoc(userRef, {
             uid: fbProfile.uid,
             email: fbProfile.email,
             displayName: fbProfile.displayName,
             photoUrl: fbProfile.photoUrl,
-            phone: '',
+            phone: fbProfile.phone || '',
             position: fbProfile.position,
             role: fbProfile.role,
             active: true,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          await writeAuditLog(fbProfile, 'LOGIN_FIRST', 'auth', 'Pendaftaran akun pertama kali', fbProfile.uid);
+          await writeAuditLog(fbProfile, 'LOGIN_FIRST', 'auth', 'Pendaftaran akun pertama kali via Firebase Auth', fbProfile.uid);
         }
 
         setProfile(fbProfile);
+        setAuthReady(true);
         await loadAll(fbProfile);
       } catch (err) {
         console.error('Auth sync error:', err);
+        setProfile(baseProfile);
+        setAuthReady(true);
       }
+    },
+    [loadAll]
+  );
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setFirebaseLinked(false);
+        setEmailVerified(true);
+        setProfile(null);
+        setAuthReady(true);
+        return;
+      }
+      await syncFirebaseUser(fbUser);
     });
     return unsub;
-  }, [loadAll]);
+  }, [syncFirebaseUser]);
 
-  const handleLinkGoogle = async () => {
-    setLinkingGoogle(true);
+  const handleResendVerification = async () => {
+    if (!auth.currentUser) return;
+    setResendingVerify(true);
     try {
-      await signInWithPopup(auth, googleProvider);
-      notify('success', 'Akun Google berhasil dihubungkan. Data cloud dimuat.');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      notify(
-        'error',
-        msg.includes('popup-closed-by-user')
-          ? 'Jendela login Google ditutup sebelum selesai.'
-          : msg.includes('popup-blocked')
-            ? 'Popup diblokir browser. Izinkan popup lalu coba lagi.'
-            : 'Gagal menghubungkan akun Google.'
-      );
+      await sendEmailVerification(auth.currentUser);
+      notify('success', 'Email verifikasi telah dikirim ulang. Silakan cek kotak masuk atau folder spam.');
+    } catch {
+      notify('error', 'Gagal mengirim ulang email verifikasi. Tunggu beberapa saat lalu coba lagi.');
     } finally {
-      setLinkingGoogle(false);
+      setResendingVerify(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    if (!auth.currentUser) return;
+    setCheckingVerify(true);
+    try {
+      await auth.currentUser.reload();
+      await auth.currentUser.getIdToken(true);
+      if (auth.currentUser.emailVerified) {
+        notify('success', 'Email berhasil diverifikasi. Memuat data usaha...');
+        await syncFirebaseUser(auth.currentUser);
+      } else {
+        notify('error', 'Email masih belum diverifikasi. Klik tautan pada email Anda terlebih dahulu.');
+      }
+    } catch {
+      notify('error', 'Gagal memeriksa status verifikasi.');
+    } finally {
+      setCheckingVerify(false);
     }
   };
 
   const handleLogout = async () => {
-    if (auth.currentUser) {
-      await writeAuditLog(profile, 'LOGOUT', 'auth', 'Memutuskan koneksi cloud', profile.uid).catch(() => undefined);
-      await signOut(auth);
+    if (profile && auth.currentUser && emailVerified) {
+      await writeAuditLog(profile, 'LOGOUT', 'auth', 'Keluar dari sistem', profile.uid).catch(() => undefined);
     }
     authTokenRef.current = '';
     setAccounts([]);
@@ -391,13 +427,15 @@ function WorkspaceApp() {
     setUsers([]);
     setCredentials([]);
     setAuditLogs([]);
-    setProfile(DEFAULT_ADMIN_PROFILE);
-    notify('success', 'Koneksi akun Google diputuskan.');
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
+    setProfile(null);
   };
 
   const handleSeedDemo = async () => {
-    if (!auth.currentUser) {
-      notify('error', 'Hubungkan akun Google terlebih dahulu untuk menyimpan data contoh.');
+    if (!profile || !auth.currentUser || !emailVerified) {
+      notify('error', 'Verifikasi email terlebih dahulu untuk menyimpan data contoh.');
       return;
     }
     try {
@@ -408,6 +446,18 @@ function WorkspaceApp() {
       notify('error', 'Gagal memuat data contoh.');
     }
   };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-500">
+        Memuat sesi Firebase Auth...
+      </div>
+    );
+  }
+
+  if (!profile) {
+    return <LoginPage />;
+  }
 
   const refresh = () => loadAll(profile);
 
@@ -492,26 +542,14 @@ function WorkspaceApp() {
               {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
               {dark ? 'Terang' : 'Gelap'}
             </button>
-            {firebaseLinked ? (
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Putuskan
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleLinkGoogle()}
-                disabled={linkingGoogle}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/60 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 disabled:opacity-60 cursor-pointer"
-              >
-                <Link2 className="w-3.5 h-3.5" />
-                Hubungkan
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Keluar
+            </button>
           </div>
         </div>
       </aside>
@@ -541,24 +579,35 @@ function WorkspaceApp() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
-          {!firebaseLinked && (
+          {!emailVerified && (
             <div className="mb-5 p-3.5 rounded-lg border border-amber-200 dark:border-amber-900/70 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-3 no-print">
               <div className="flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
-                <Link2 className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                <Mail className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-400" />
                 <span>
-                  Database cloud belum terhubung. Hubungkan akun Google agar seluruh data usaha
-                  dapat dibaca dan disimpan secara langsung.
+                  Akun Firebase Auth <strong>{profile.email}</strong> belum terverifikasi.
+                  Verifikasi email Anda agar akses baca/tulis database cloud diaktifkan.
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleLinkGoogle()}
-                disabled={linkingGoogle}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-60 rounded-lg cursor-pointer shrink-0"
-              >
-                {linkingGoogle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                Hubungkan Akun Google
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleResendVerification()}
+                  disabled={resendingVerify}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  {resendingVerify ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                  Kirim Ulang Email
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCheckVerification()}
+                  disabled={checkingVerify}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  {checkingVerify ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                  Sudah Verifikasi
+                </button>
+              </div>
             </div>
           )}
           {activeTab === 'dashboard' && (
