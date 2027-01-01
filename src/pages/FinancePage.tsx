@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeftRight, Check, Download, Plus, Ban, Eye } from 'lucide-react';
-import type { BusinessUnit, CashAccount, FinancialTx, UserProfile } from '../types.ts';
+import { ArrowLeftRight, Check, Download, Plus, Ban, Eye, Printer } from 'lucide-react';
+import type { BusinessUnit, CashAccount, CompanySetting, FinancialTx, UserProfile } from '../types.ts';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, PAYMENT_METHODS } from '../types.ts';
 import {
   createRecord,
@@ -24,23 +24,26 @@ import {
   inputCls,
   statusTone,
 } from '../components/UI.tsx';
+import { ReceiptModal } from '../components/ReceiptModal.tsx';
 import { doc, increment, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase.ts';
 
 interface FinanceProps {
   user: UserProfile;
+  settings: CompanySetting;
   accounts: CashAccount[];
   transactions: FinancialTx[];
   onReload: () => Promise<void>;
   notify: (type: 'success' | 'error', text: string) => void;
 }
 
-export function FinancePage({ user, accounts, transactions, onReload, notify }: FinanceProps) {
+export function FinancePage({ user, settings, accounts, transactions, onReload, notify }: FinanceProps) {
   const [tab, setTab] = useState<'ledger' | 'accounts' | 'pnl'>('ledger');
   const [typeFilter, setTypeFilter] = useState<'all' | 'income' | 'expense' | 'transfer'>('all');
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState<'income' | 'expense' | 'transfer' | 'account' | null>(null);
   const [proofView, setProofView] = useState<string | null>(null);
+  const [receiptTx, setReceiptTx] = useState<FinancialTx | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Transaction form
@@ -484,6 +487,14 @@ export function FinancePage({ user, accounts, transactions, onReload, notify }: 
                         </td>
                         <td className="py-3 px-4 text-right no-print">
                           <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setReceiptTx(tx)}
+                              title="Cetak nota"
+                              className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                            </button>
                             {tx.attachmentId && (
                               <button
                                 type="button"
@@ -776,6 +787,41 @@ export function FinancePage({ user, accounts, transactions, onReload, notify }: 
           />
         )}
       </Modal>
+
+      <ReceiptModal
+        open={Boolean(receiptTx)}
+        receipt={
+          receiptTx
+            ? {
+                title:
+                  receiptTx.type === 'income'
+                    ? 'Nota Pemasukan'
+                    : receiptTx.type === 'expense'
+                      ? 'Nota Pengeluaran'
+                      : 'Bukti Transfer Kas',
+                refNo: receiptTx.txNumber,
+                date: receiptTx.txDate,
+                partyLabel: receiptTx.type === 'expense' ? 'Penerima' : 'Pelanggan',
+                partyName: receiptTx.partyName || '-',
+                metaText: receiptTx.paymentMethod,
+                items: [
+                  {
+                    label: receiptTx.description
+                      ? `${receiptTx.category} — ${receiptTx.description}`
+                      : receiptTx.category,
+                    amount: receiptTx.amount,
+                  },
+                ],
+                subtotal: receiptTx.amount,
+                total: receiptTx.amount,
+                paidLabel: receiptTx.type === 'expense' ? 'Dibayarkan' : 'Dibayar',
+                paidAmount: receiptTx.amount,
+              }
+            : null
+        }
+        settings={settings}
+        onClose={() => setReceiptTx(null)}
+      />
     </div>
   );
 }

@@ -647,7 +647,7 @@ function WorkspaceApp() {
             />
           )}
           {activeTab === 'keuangan' && (
-            <FinancePage user={profile} accounts={accounts} transactions={transactions} onReload={refresh} notify={notify} />
+            <FinancePage user={profile} settings={settings} accounts={accounts} transactions={transactions} onReload={refresh} notify={notify} />
           )}
           {activeTab === 'penjualan' && (
             <SalesPosPage

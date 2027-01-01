@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Eye, MessageCircle, Plus, Clock } from 'lucide-react';
+import { Eye, MessageCircle, Plus, Clock, Printer } from 'lucide-react';
 import type { CashAccount, CompanySetting, Customer, PrintOrder, UserProfile } from '../types.ts';
 import { DEFAULT_WA_TEMPLATES, PRINT_SERVICES, PRINT_STATUSES } from '../types.ts';
 import {
@@ -23,6 +23,7 @@ import {
   inputCls,
   statusTone,
 } from '../components/UI.tsx';
+import { ReceiptModal } from '../components/ReceiptModal.tsx';
 
 interface PrintProps {
   user: UserProfile;
@@ -49,6 +50,7 @@ export function PrintOrdersPage({
   const [detailOrder, setDetailOrder] = useState<PrintOrder | null>(null);
   const [detailPhotos, setDetailPhotos] = useState<string[]>([]);
   const [waOrder, setWaOrder] = useState<PrintOrder | null>(null);
+  const [receiptOrder, setReceiptOrder] = useState<PrintOrder | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Create form
@@ -340,6 +342,9 @@ export function PrintOrdersPage({
                         <button type="button" onClick={() => openDetail(o)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Detail & Update">
                           <Eye className="w-3.5 h-3.5" />
                         </button>
+                        <button type="button" onClick={() => setReceiptOrder(o)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Cetak Nota">
+                          <Printer className="w-3.5 h-3.5" />
+                        </button>
                         <button type="button" onClick={() => setWaOrder(o)} className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer" title="WhatsApp">
                           <MessageCircle className="w-3.5 h-3.5" />
                         </button>
@@ -497,7 +502,11 @@ export function PrintOrdersPage({
                     if (res.summary) setStatusNote((prev) => (prev.trim() ? prev : res.summary.slice(0, 240)));
                   }}
                 />
-                <div className="flex justify-end gap-2">
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button type="button" onClick={() => setReceiptOrder(detailOrder)} className={btnSecondary}>
+                    <Printer className="w-4 h-4" />
+                    Cetak Nota
+                  </button>
                   <button type="button" onClick={() => setWaOrder(detailOrder)} className={btnSecondary}>
                     <MessageCircle className="w-4 h-4 text-emerald-700" />
                     Kirim WA
@@ -511,6 +520,37 @@ export function PrintOrdersPage({
           </div>
         )}
       </Modal>
+
+      <ReceiptModal
+        open={Boolean(receiptOrder)}
+        receipt={
+          receiptOrder
+            ? {
+                title: 'Nota Pesanan Percetakan',
+                refNo: receiptOrder.orderNo,
+                date: receiptOrder.orderDate,
+                partyLabel: 'Pelanggan',
+                partyName: receiptOrder.customerName,
+                metaText: receiptOrder.status,
+                items: [
+                  {
+                    label: `${receiptOrder.serviceType}${receiptOrder.size ? ` (${receiptOrder.size})` : ''} × ${receiptOrder.qty}`,
+                    amount: receiptOrder.total,
+                  },
+                ],
+                subtotal: receiptOrder.total,
+                total: receiptOrder.total,
+                paidLabel: receiptOrder.remaining > 0 ? 'DP / Dibayar' : 'Dibayar',
+                paidAmount: receiptOrder.dp,
+                remaining: receiptOrder.remaining,
+                note: receiptOrder.notes || undefined,
+              }
+            : null
+        }
+        settings={settings}
+        onClose={() => setReceiptOrder(null)}
+        onSendWa={receiptOrder ? () => setWaOrder(receiptOrder) : undefined}
+      />
 
       {waOrder && (
         <WaQuickModal

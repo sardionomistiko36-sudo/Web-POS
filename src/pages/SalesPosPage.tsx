@@ -14,6 +14,7 @@ import {
   inputCls,
   statusTone,
 } from '../components/UI.tsx';
+import { ReceiptModal } from '../components/ReceiptModal.tsx';
 
 interface PosProps {
   user: UserProfile;
@@ -433,116 +434,35 @@ export function SalesPosPage({
       )}
 
       {/* Receipt Modal */}
-      <Modal
+      <ReceiptModal
         open={Boolean(receiptSale)}
-        title="Struk / Invoice Penjualan"
+        receipt={
+          receiptSale
+            ? {
+                title: 'Struk / Invoice Penjualan',
+                refNo: receiptSale.invoiceNo,
+                date: receiptSale.saleDate,
+                partyLabel: 'Pelanggan',
+                partyName: receiptSale.customerName,
+                metaText: receiptSale.paymentMethod,
+                items: receiptSale.items.map((i) => ({
+                  label: `${i.name} × ${i.qty}`,
+                  amount: i.subtotal,
+                })),
+                subtotal: receiptSale.subtotal,
+                discount: receiptSale.discount,
+                tax: receiptSale.tax,
+                total: receiptSale.total,
+                paidLabel: 'Dibayar',
+                paidAmount: receiptSale.paidAmount,
+                remaining: receiptSale.remaining,
+              }
+            : null
+        }
+        settings={settings}
         onClose={() => setReceiptSale(null)}
-        printable
-      >
-        {receiptSale && (
-          <div className="space-y-4">
-            <div className="receipt-print-target bg-white text-slate-900 border border-dashed border-slate-300 rounded-[10px] px-7 py-6 text-xs">
-              <div className="text-center border-b border-dashed border-slate-300 pb-4">
-                <h4 className="font-display text-lg font-bold tracking-tight text-slate-900">
-                  {settings.businessName}
-                </h4>
-                {settings.address && (
-                  <p className="text-[11px] text-slate-500 mt-1">{settings.address}</p>
-                )}
-                {settings.whatsapp && (
-                  <p className="text-[11px] text-slate-500 mt-0.5">{settings.whatsapp}</p>
-                )}
-              </div>
-
-              <div className="pt-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-4 font-mono-num text-xs text-slate-900">
-                  <span>No: {receiptSale.invoiceNo}</span>
-                  <span className="shrink-0">{formatDateID(receiptSale.saleDate)}</span>
-                </div>
-                <div className="text-xs text-slate-500">
-                  Pelanggan: {receiptSale.customerName} · {receiptSale.paymentMethod}
-                </div>
-              </div>
-
-              <div className="border-t border-b border-dashed border-slate-300 my-3.5 py-3 space-y-2">
-                {receiptSale.items.map((i, idx) => (
-                  <div key={idx} className="flex items-baseline justify-between gap-4 text-xs text-slate-900">
-                    <span className="min-w-0">
-                      {i.name} × {i.qty}
-                    </span>
-                    <span className="font-mono-num shrink-0">{formatRp(i.subtotal)}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-1.5 font-mono-num text-xs text-slate-900">
-                <div className="flex items-baseline justify-between gap-4">
-                  <span>Subtotal</span>
-                  <span>{formatRp(receiptSale.subtotal)}</span>
-                </div>
-                {receiptSale.discount > 0 && (
-                  <div className="flex items-baseline justify-between gap-4">
-                    <span>Diskon</span>
-                    <span>-{formatRp(receiptSale.discount)}</span>
-                  </div>
-                )}
-                {receiptSale.tax > 0 && (
-                  <div className="flex items-baseline justify-between gap-4">
-                    <span>Pajak</span>
-                    <span>{formatRp(receiptSale.tax)}</span>
-                  </div>
-                )}
-                <div className="flex items-baseline justify-between gap-4 font-bold text-sm pt-1">
-                  <span>Total</span>
-                  <span>{formatRp(receiptSale.total)}</span>
-                </div>
-                <div className="flex items-baseline justify-between gap-4">
-                  <span>Dibayar</span>
-                  <span>{formatRp(receiptSale.paidAmount)}</span>
-                </div>
-                {receiptSale.remaining > 0 && (
-                  <div className="flex items-baseline justify-between gap-4">
-                    <span>Sisa</span>
-                    <span>{formatRp(receiptSale.remaining)}</span>
-                  </div>
-                )}
-              </div>
-
-              {settings.receiptFooter && (
-                <p className="text-center text-[11px] text-slate-500 pt-5">
-                  {settings.receiptFooter}
-                </p>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-2 no-print">
-              <button type="button" onClick={() => setWaSale(receiptSale)} className={btnSecondary}>
-                <MessageCircle className="w-4 h-4 text-emerald-700" />
-                Kirim WA
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  document.body.classList.add('print-receipt-mode');
-                  const cleanup = () => {
-                    document.body.classList.remove('print-receipt-mode');
-                    window.removeEventListener('afterprint', cleanup);
-                  };
-                  window.addEventListener('afterprint', cleanup);
-                  window.setTimeout(() => {
-                    window.print();
-                    window.setTimeout(cleanup, 1200);
-                  }, 40);
-                }}
-                className={btnPrimary}
-              >
-                <Printer className="w-4 h-4" />
-                Cetak Struk
-              </button>
-            </div>
-          </div>
-        )}
-      </Modal>
+        onSendWa={receiptSale ? () => setWaSale(receiptSale) : undefined}
+      />
 
       {waSale && (
         <WaQuickModal

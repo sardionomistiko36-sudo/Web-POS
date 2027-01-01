@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CalendarDays, ChevronLeft, ChevronRight, MessageCircle, Plus, Edit3, Trash2, Sparkles } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, MessageCircle, Plus, Edit3, Trash2, Sparkles, Printer } from 'lucide-react';
 import type { CashAccount, CompanySetting, Customer, PhotoBooking, PhotoPackage, UserProfile } from '../types.ts';
 import { DEFAULT_WA_TEMPLATES, PHOTO_PACKAGES, PHOTO_SESSION_TYPES, PHOTO_STATUS_LABELS } from '../types.ts';
 import { createRecord, recordCashTransaction, removeRecord, updateRecord, writeAuditLog } from '../lib/db.ts';
@@ -16,6 +16,7 @@ import {
   inputCls,
   statusTone,
 } from '../components/UI.tsx';
+import { ReceiptModal } from '../components/ReceiptModal.tsx';
 
 interface BookingProps {
   user: UserProfile;
@@ -46,6 +47,7 @@ export function PhotoBookingPage({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<PhotoBooking | null>(null);
   const [waItem, setWaItem] = useState<PhotoBooking | null>(null);
+  const [receiptItem, setReceiptItem] = useState<PhotoBooking | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Package CRUD modal
@@ -616,8 +618,9 @@ export function PhotoBookingPage({
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1">
-                          <button type="button" onClick={() => openEdit(b)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"><Edit3 className="w-3.5 h-3.5" /></button>
-                          <button type="button" onClick={() => setWaItem(b)} className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"><MessageCircle className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => openEdit(b)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Detail / Edit"><Edit3 className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => setReceiptItem(b)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Cetak Nota"><Printer className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => setWaItem(b)} className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer" title="WhatsApp"><MessageCircle className="w-3.5 h-3.5" /></button>
                         </div>
                       </td>
                     </tr>
@@ -969,6 +972,37 @@ export function PhotoBookingPage({
           </div>
         </form>
       </Modal>
+
+      <ReceiptModal
+        open={Boolean(receiptItem)}
+        receipt={
+          receiptItem
+            ? {
+                title: 'Nota Booking Foto',
+                refNo: receiptItem.bookingNo,
+                date: receiptItem.shootDate,
+                partyLabel: 'Pelanggan',
+                partyName: receiptItem.customerName,
+                metaText: `${receiptItem.shootTime} · ${PHOTO_STATUS_LABELS[receiptItem.status]}`,
+                items: [
+                  {
+                    label: `${receiptItem.packageName}${receiptItem.studio ? ` (${receiptItem.studio})` : ''}`,
+                    amount: receiptItem.price,
+                  },
+                ],
+                subtotal: receiptItem.price,
+                total: receiptItem.price,
+                paidLabel: receiptItem.remaining > 0 ? 'DP / Dibayar' : 'Dibayar',
+                paidAmount: receiptItem.dp,
+                remaining: receiptItem.remaining,
+                note: receiptItem.notes || undefined,
+              }
+            : null
+        }
+        settings={settings}
+        onClose={() => setReceiptItem(null)}
+        onSendWa={receiptItem ? () => setWaItem(receiptItem) : undefined}
+      />
 
       {waItem && (
         <WaQuickModal

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Eye, MessageCircle, Plus } from 'lucide-react';
+import { Eye, MessageCircle, Plus, Printer } from 'lucide-react';
 import type { CashAccount, CompanySetting, Customer, ServiceOrder, UserProfile } from '../types.ts';
 import { DEFAULT_WA_TEMPLATES, DEVICE_TYPES, SERVICE_STATUSES } from '../types.ts';
 import {
@@ -23,6 +23,7 @@ import {
   inputCls,
   statusTone,
 } from '../components/UI.tsx';
+import { ReceiptModal } from '../components/ReceiptModal.tsx';
 
 interface ServiceProps {
   user: UserProfile;
@@ -49,6 +50,7 @@ export function ServiceOrdersPage({
   const [detail, setDetail] = useState<ServiceOrder | null>(null);
   const [detailPhotos, setDetailPhotos] = useState<string[]>([]);
   const [waItem, setWaItem] = useState<ServiceOrder | null>(null);
+  const [receiptItem, setReceiptItem] = useState<ServiceOrder | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Create fields
@@ -327,6 +329,9 @@ export function ServiceOrdersPage({
                         <button type="button" onClick={() => openDetail(s)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Diagnosa & Update">
                           <Eye className="w-3.5 h-3.5" />
                         </button>
+                        <button type="button" onClick={() => setReceiptItem(s)} className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer" title="Cetak Nota">
+                          <Printer className="w-3.5 h-3.5" />
+                        </button>
                         <button type="button" onClick={() => setWaItem(s)} className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer" title="WhatsApp">
                           <MessageCircle className="w-3.5 h-3.5" />
                         </button>
@@ -470,7 +475,11 @@ export function ServiceOrdersPage({
                 if (res.summary) setDiagnosis((prev) => (prev.trim() ? prev : res.summary.slice(0, 380)));
               }}
             />
-            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <button type="button" onClick={() => setReceiptItem(detail)} className={btnSecondary}>
+                <Printer className="w-4 h-4" />
+                Cetak Nota
+              </button>
               <button type="button" onClick={() => setWaItem(detail)} className={btnSecondary}>
                 <MessageCircle className="w-4 h-4 text-emerald-700" />
                 Kirim WA
@@ -482,6 +491,43 @@ export function ServiceOrdersPage({
           </form>
         )}
       </Modal>
+
+      <ReceiptModal
+        open={Boolean(receiptItem)}
+        receipt={
+          receiptItem
+            ? {
+                title: 'Nota Jasa Servis',
+                refNo: receiptItem.serviceNo,
+                date: receiptItem.receivedDate,
+                partyLabel: 'Pelanggan',
+                partyName: receiptItem.customerName,
+                metaText: receiptItem.status,
+                items: [
+                  {
+                    label: `Servis ${receiptItem.deviceType}${receiptItem.brand ? ` ${receiptItem.brand}` : ''}${receiptItem.model ? ` ${receiptItem.model}` : ''}`,
+                    amount:
+                      (receiptItem.laborCost ?? 0) > 0 || (receiptItem.partsCost ?? 0) > 0
+                        ? receiptItem.laborCost ?? 0
+                        : receiptItem.totalCost,
+                  },
+                  ...((receiptItem.partsCost ?? 0) > 0
+                    ? [{ label: 'Sparepart / Komponen', amount: receiptItem.partsCost ?? 0 }]
+                    : []),
+                ],
+                subtotal: receiptItem.totalCost,
+                total: receiptItem.totalCost,
+                paidLabel: receiptItem.remaining > 0 ? 'DP / Dibayar' : 'Dibayar',
+                paidAmount: receiptItem.dp,
+                remaining: receiptItem.remaining,
+                note: receiptItem.diagnosis || receiptItem.complaint || undefined,
+              }
+            : null
+        }
+        settings={settings}
+        onClose={() => setReceiptItem(null)}
+        onSendWa={receiptItem ? () => setWaItem(receiptItem) : undefined}
+      />
 
       {waItem && (
         <WaQuickModal
