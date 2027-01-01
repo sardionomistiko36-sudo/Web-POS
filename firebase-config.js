@@ -6,3 +6,5 @@ const firebaseConfig = {
   messagingSenderId: "189246071111",
   appId: "1:189246071111:web:95e67bd83e4ea2ac1f6c62"
 };
+
+const app = firebase.initializeApp(firebaseConfig);
